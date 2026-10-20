@@ -1,0 +1,12 @@
+# VSCode
+*.vscode
+
+# Markdown Files
+*.md
+!README.md
+!docs/**/*.md
+
+# Environment Files
+.env
+.env.*
+!.env.example
