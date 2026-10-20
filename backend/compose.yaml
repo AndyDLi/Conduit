@@ -1,0 +1,28 @@
+name: conduit
+services:
+  db:
+    image: pgvector/pgvector:0.8.7-pg16-bookworm
+
+    # Read local setup credentials from the private environment file.
+    environment:
+      POSTGRES_DB: ${PGDATABASE:?Set PGDATABASE in backend/.env}
+      POSTGRES_USER: ${PGUSER:?Set PGUSER in backend/.env}
+      POSTGRES_PASSWORD: ${PGPASSWORD:?Set PGPASSWORD in backend/.env}
+
+    # Allow connections only from this computer.
+    ports:
+      - "127.0.0.1:${PGPORT:-5433}:5432"
+
+    # Preserve database files when the container stops.
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  pgdata:
+    name: conduit_pgdata
