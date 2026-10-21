@@ -1,4 +1,4 @@
-"""Store and verify relational records without overwriting existing datasets."""
+"""Store and verify records without overwriting existing datasets."""
 
 import hashlib
 import json
@@ -18,17 +18,18 @@ def encode(value):
     return (json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(',', ':')) + '\n').encode('utf-8')
 
 
-def write_dataset(directory, records, seed=42):
+def write_dataset(directory, records, seed=42, *, columns=COLUMNS, versions=VERSIONS, metadata=None):
     directory = Path(directory)
-    files = {name + '.jsonl': b''.join(encode(row) for row in records[name]) for name in COLUMNS}
+    files = {name + '.jsonl': b''.join(encode(row) for row in records[name]) for name in columns}
     manifest = dict(
-        VERSIONS,
+        versions,
         seed=seed,
         reference_date=REFERENCE_DATE.isoformat(),
         timezone=TIMEZONE,
-        counts={name: len(records[name]) for name in COLUMNS},
-        hashes={name: hashlib.sha256(files[name + '.jsonl']).hexdigest() for name in COLUMNS},
+        counts={name: len(records[name]) for name in columns},
+        hashes={name: hashlib.sha256(files[name + '.jsonl']).hexdigest() for name in columns},
     )
+    manifest.update(metadata or {})
     files['manifest.json'] = encode(manifest)
 
     # Accept a repeat only when every artifact is identical.
@@ -44,20 +45,20 @@ def write_dataset(directory, records, seed=42):
             output.write(content)
 
 
-def read_dataset(directory):
+def read_dataset(directory, *, columns=COLUMNS, versions=VERSIONS):
     directory = Path(directory)
     manifest = json.loads((directory / 'manifest.json').read_text(encoding='utf-8'))
-    if any(manifest.get(key) != value for key, value in VERSIONS.items()):
+    if any(manifest.get(key) != value for key, value in versions.items()):
         raise ValueError('Unsupported dataset, schema, or definitions version.')
     if manifest.get('reference_date') != REFERENCE_DATE.isoformat() or manifest.get('timezone') != TIMEZONE:
         raise ValueError('The dataset reference date or timezone differs from the approved snapshot.')
     records = {}
-    for name, columns in COLUMNS.items():
+    for name, fields in columns.items():
         content = (directory / (name + '.jsonl')).read_bytes()
         if hashlib.sha256(content).hexdigest() != manifest['hashes'][name]:
             raise ValueError(f'Dataset hash mismatch for {name}.')
         rows = [json.loads(line) for line in content.decode('utf-8').splitlines()]
-        if len(rows) != manifest['counts'][name] or any(set(row) != set(columns) for row in rows):
+        if len(rows) != manifest['counts'][name] or any(set(row) != set(fields) for row in rows):
             raise ValueError(f'Dataset count or fields mismatch for {name}.')
         records[name] = rows
     return records, manifest
