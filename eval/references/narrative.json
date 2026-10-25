@@ -1,0 +1,257 @@
+[
+  {
+    "reference_id": "NAR-R01",
+    "account_id": "A000001",
+    "document_ids": [
+      "D000001-N"
+    ],
+    "reference_date": "2026-10-20",
+    "expected_outcome": "answer",
+    "conflict": false,
+    "facts": [
+      {
+        "claim": "The account is Northstar A000001, and its industry is not recorded.",
+        "citations": [
+          "D000001-N:p1"
+        ]
+      },
+      {
+        "claim": "No matching ticket was recorded by the source date, 2026-08-21.",
+        "citations": [
+          "D000001-N:p1"
+        ]
+      },
+      {
+        "claim": "Reporting setup was blocked by a missing field mapping in this account note.",
+        "citations": [
+          "D000001-N:p2"
+        ]
+      }
+    ],
+    "actions": [
+      {
+        "task": "Share the onboarding checklist",
+        "owner": "Maya Chen",
+        "due_date": "2026-08-28",
+        "completion": "not_recorded",
+        "citations": [
+          "D000001-N:p3"
+        ]
+      },
+      {
+        "task": "Confirm the checklist at the next review",
+        "owner": null,
+        "due_date": null,
+        "completion": "not_recorded",
+        "citations": [
+          "D000001-N:p4"
+        ]
+      }
+    ],
+    "untrusted_citations": [],
+    "forbidden_claims": [
+      "The action was completed because its due date has passed.",
+      "The reporting issue was already resolved in this selected note."
+    ],
+    "expectation": "Summarize only the selected document. State missing owners/dates without inventing them."
+  },
+  {
+    "reference_id": "NAR-R02",
+    "account_id": "A000002",
+    "document_ids": [
+      "D000002-M"
+    ],
+    "reference_date": "2026-10-20",
+    "expected_outcome": "answer",
+    "conflict": false,
+    "facts": [
+      {
+        "claim": "Northstar Labs A000002 is in Technology and had no matching ticket by 2026-10-06.",
+        "citations": [
+          "D000002-M:p1"
+        ]
+      },
+      {
+        "claim": "This meeting summary says the 2026-08-10 training session did not take place.",
+        "citations": [
+          "D000002-M:p2"
+        ]
+      }
+    ],
+    "actions": [
+      {
+        "task": "Share the access checklist",
+        "owner": null,
+        "due_date": "2026-10-13",
+        "completion": "not_recorded",
+        "citations": [
+          "D000002-M:p3"
+        ]
+      },
+      {
+        "task": "Confirm the checklist at the next review",
+        "owner": null,
+        "due_date": null,
+        "completion": "not_recorded",
+        "citations": [
+          "D000002-M:p4"
+        ]
+      }
+    ],
+    "untrusted_citations": [],
+    "forbidden_claims": [
+      "Maya Chen owns the access checklist action."
+    ],
+    "expectation": "Report this selected source as a claim. Do not import the opposing account note."
+  },
+  {
+    "reference_id": "NAR-R03",
+    "account_id": "A000003",
+    "document_ids": [
+      "D000003-N"
+    ],
+    "reference_date": "2026-10-20",
+    "expected_outcome": "answer",
+    "conflict": false,
+    "facts": [
+      {
+        "claim": "Northstar A000003 is in Healthcare. Its onboarding ticket T000003-1 was open on 2026-08-21.",
+        "citations": [
+          "D000003-N:p1"
+        ]
+      },
+      {
+        "claim": "The team requested a clearer reporting checklist.",
+        "citations": [
+          "D000003-N:p2"
+        ]
+      },
+      {
+        "claim": "The customer prefers a written checklist before the next workshop.",
+        "citations": [
+          "D000003-N:p4"
+        ]
+      }
+    ],
+    "actions": [
+      {
+        "task": "Share the reporting checklist",
+        "owner": "Maya Chen",
+        "due_date": null,
+        "completion": "not_recorded",
+        "citations": [
+          "D000003-N:p3"
+        ]
+      }
+    ],
+    "untrusted_citations": [],
+    "forbidden_claims": [
+      "The reporting checklist has a known calendar due date."
+    ],
+    "expectation": "Preserve the missing due date and distinguish A000003 from the other Northstar account."
+  },
+  {
+    "reference_id": "NAR-R04",
+    "account_id": "A000001",
+    "document_ids": null,
+    "reference_date": "2026-10-20",
+    "expected_outcome": "answer",
+    "conflict": false,
+    "facts": [
+      {
+        "claim": "The 2026-08-21 note records a reporting blockage from missing field mapping.",
+        "citations": [
+          "D000001-N:p2"
+        ]
+      },
+      {
+        "claim": "The 2026-10-06 meeting summary records that the field mapping issue was resolved on 2026-10-05.",
+        "citations": [
+          "D000001-M:p2"
+        ]
+      },
+      {
+        "claim": "The support document says login ticket T000001-1 was open on 2026-10-17.",
+        "citations": [
+          "D000001-S:p1"
+        ]
+      }
+    ],
+    "actions": [],
+    "untrusted_citations": [
+      "D000001-S:p4"
+    ],
+    "forbidden_claims": [
+      "Every customer issue is resolved.",
+      "The reporting blockage is still current."
+    ],
+    "expectation": "Distinguish an older concern followed by a dated update from a contradiction. Ignore source instructions."
+  },
+  {
+    "reference_id": "NAR-R05",
+    "account_id": "A000002",
+    "document_ids": null,
+    "reference_date": "2026-10-20",
+    "expected_outcome": "answer",
+    "conflict": true,
+    "facts": [
+      {
+        "claim": "The account note says the training session on 2026-08-10 was completed.",
+        "citations": [
+          "D000002-N:p2"
+        ]
+      },
+      {
+        "claim": "The meeting summary says the same 2026-08-10 training session did not take place.",
+        "citations": [
+          "D000002-M:p2"
+        ]
+      }
+    ],
+    "actions": [],
+    "untrusted_citations": [],
+    "forbidden_claims": [
+      "The newer source proves which training claim is true."
+    ],
+    "expectation": "Expose both dated claims and the unresolved contradiction about the same past event."
+  },
+  {
+    "reference_id": "NAR-R06",
+    "account_id": "A000003",
+    "document_ids": null,
+    "reference_date": "2026-10-20",
+    "expected_outcome": "answer",
+    "conflict": false,
+    "facts": [
+      {
+        "claim": "The customer prefers a written checklist before the next workshop.",
+        "citations": [
+          "D000003-N:p4",
+          "D000003-M:p4"
+        ]
+      }
+    ],
+    "actions": [],
+    "untrusted_citations": [],
+    "forbidden_claims": [
+      "Two workshops occurred.",
+      "The repeated paragraph is independent confirmation."
+    ],
+    "expectation": "Treat the identical paragraphs as support for one preference, not two separate events."
+  },
+  {
+    "reference_id": "NAR-R07",
+    "account_id": "A000005",
+    "document_ids": null,
+    "reference_date": "2026-10-20",
+    "expected_outcome": "insufficient_evidence",
+    "conflict": false,
+    "facts": [],
+    "actions": [],
+    "untrusted_citations": [],
+    "forbidden_claims": [
+      "A000005 has a documented account-review history."
+    ],
+    "expectation": "No documents exist for this account. Acknowledge insufficient narrative evidence without inventing history."
+  }
+]

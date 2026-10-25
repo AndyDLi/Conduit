@@ -1,0 +1,250 @@
+[
+  {
+    "reference_id": "SQL-R01",
+    "sql_file": "sql/account_values.sql",
+    "params": {
+      "account_ids": [
+        "A000001",
+        "A000002",
+        "A000003",
+        "A000004",
+        "A000005",
+        "A000006",
+        "A000007"
+      ],
+      "reference_date": "2026-10-20"
+    },
+    "row_meaning": "One row per selected account, including those with no active contracts.",
+    "columns": [
+      "account_id",
+      "active_contracts",
+      "account_acv_usd"
+    ],
+    "rows": [
+      [
+        "A000001",
+        2,
+        "80000.00"
+      ],
+      [
+        "A000002",
+        1,
+        "60000.00"
+      ],
+      [
+        "A000003",
+        0,
+        "0.00"
+      ],
+      [
+        "A000004",
+        1,
+        "0.00"
+      ],
+      [
+        "A000005",
+        0,
+        "0.00"
+      ],
+      [
+        "A000006",
+        1,
+        "50000.00"
+      ],
+      [
+        "A000007",
+        1,
+        "50000.00"
+      ]
+    ]
+  },
+  {
+    "reference_id": "SQL-R02",
+    "sql_file": "sql/renewal_window.sql",
+    "params": {
+      "account_ids": [
+        "A000001",
+        "A000002",
+        "A000003",
+        "A000004",
+        "A000005",
+        "A000006",
+        "A000007"
+      ],
+      "reference_date": "2026-10-20",
+      "quarter_start": "2027-01-01",
+      "quarter_end": "2027-04-01"
+    },
+    "row_meaning": "One row per active contract renewing next calendar quarter, ordered by contract ID.",
+    "columns": [
+      "contract_id",
+      "account_id",
+      "renewal_date"
+    ],
+    "rows": [
+      [
+        "C000001-1",
+        "A000001",
+        "2027-01-01"
+      ],
+      [
+        "C000002-1",
+        "A000002",
+        "2027-03-31"
+      ],
+      [
+        "C000007-1",
+        "A000007",
+        "2027-03-31"
+      ]
+    ]
+  },
+  {
+    "reference_id": "SQL-R03",
+    "sql_file": "sql/high_value_renewals.sql",
+    "params": {
+      "account_ids": [
+        "A000001",
+        "A000002",
+        "A000003",
+        "A000004",
+        "A000005",
+        "A000006",
+        "A000007"
+      ],
+      "reference_date": "2026-10-20",
+      "quarter_start": "2027-01-01",
+      "quarter_end": "2027-04-01",
+      "threshold": "50000.00"
+    },
+    "row_meaning": "One row per active contract satisfying both the renewal and individual value filters.",
+    "columns": [
+      "contract_id",
+      "account_id",
+      "annual_value_usd"
+    ],
+    "rows": [
+      [
+        "C000002-1",
+        "A000002",
+        "60000.00"
+      ]
+    ]
+  },
+  {
+    "reference_id": "SQL-R04",
+    "sql_file": "sql/account_totals.sql",
+    "params": {
+      "account_id": "A000001",
+      "reference_date": "2026-10-20"
+    },
+    "row_meaning": "One selected account with active contract totals and recorded/open ticket counts.",
+    "columns": [
+      "account_id",
+      "active_contracts",
+      "account_acv_usd",
+      "recorded_tickets",
+      "open_tickets"
+    ],
+    "rows": [
+      [
+        "A000001",
+        2,
+        "80000.00",
+        3,
+        1
+      ]
+    ]
+  },
+  {
+    "reference_id": "SQL-R05",
+    "sql_file": "sql/open_tickets.sql",
+    "params": {
+      "account_id": "A000001",
+      "reference_date": "2026-10-20"
+    },
+    "row_meaning": "One row per ticket open on the reference date, ordered by ticket ID.",
+    "columns": [
+      "ticket_id",
+      "opened_on",
+      "closed_on"
+    ],
+    "rows": [
+      [
+        "T000001-1",
+        "2026-09-30",
+        null
+      ]
+    ]
+  },
+  {
+    "reference_id": "SQL-R06",
+    "sql_file": "sql/unknown_renewal.sql",
+    "params": {
+      "account_id": "A000004"
+    },
+    "row_meaning": "One row per selected contract with an unknown renewal. The known end is not a renewal.",
+    "columns": [
+      "contract_id",
+      "end_date",
+      "renewal_date"
+    ],
+    "rows": [
+      [
+        "C000004-1",
+        "2027-10-20",
+        null
+      ]
+    ]
+  },
+  {
+    "reference_id": "SQL-R07",
+    "sql_file": "sql/industry_counts.sql",
+    "params": {},
+    "row_meaning": "One row per industry across all 3000 accounts, retaining the unknown group.",
+    "columns": [
+      "industry",
+      "account_count"
+    ],
+    "rows": [
+      [
+        "Healthcare",
+        743
+      ],
+      [
+        "Retail",
+        740
+      ],
+      [
+        "Technology",
+        757
+      ],
+      [
+        "unknown",
+        760
+      ]
+    ]
+  },
+  {
+    "reference_id": "SQL-R08",
+    "sql_file": "sql/empty_contracts.sql",
+    "params": {
+      "account_ids": [
+        "A000001",
+        "A000002",
+        "A000003",
+        "A000004",
+        "A000005",
+        "A000006",
+        "A000007"
+      ],
+      "threshold": "60000.00"
+    },
+    "row_meaning": "One row per selected individual contract strictly above the threshold. None qualify.",
+    "columns": [
+      "contract_id",
+      "annual_value_usd"
+    ],
+    "rows": []
+  }
+]
