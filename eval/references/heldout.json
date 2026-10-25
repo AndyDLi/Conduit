@@ -1,0 +1,569 @@
+{
+  "sql": [
+    {
+      "reference_id": "HSQL-R01",
+      "template_reference_id": "SQL-R01",
+      "params": {
+        "account_ids": [
+          "A000107",
+          "A000113",
+          "A000127",
+          "A000135",
+          "A000136",
+          "A000182"
+        ],
+        "reference_date": "2026-10-20"
+      },
+      "rows": [
+        [
+          "A000107",
+          0,
+          "0.00"
+        ],
+        [
+          "A000113",
+          1,
+          "33096.71"
+        ],
+        [
+          "A000127",
+          2,
+          "49472.73"
+        ],
+        [
+          "A000135",
+          0,
+          "0.00"
+        ],
+        [
+          "A000136",
+          3,
+          "183718.41"
+        ],
+        [
+          "A000182",
+          1,
+          "55862.14"
+        ]
+      ],
+      "columns": [
+        "account_id",
+        "active_contracts",
+        "account_acv_usd"
+      ],
+      "row_meaning": "One row per selected account, including those with no active contracts."
+    },
+    {
+      "reference_id": "HSQL-R02",
+      "template_reference_id": "SQL-R02",
+      "params": {
+        "account_ids": [
+          "A000107",
+          "A000113",
+          "A000127",
+          "A000135",
+          "A000136",
+          "A000182"
+        ],
+        "reference_date": "2026-10-20",
+        "quarter_start": "2027-01-01",
+        "quarter_end": "2027-04-01"
+      },
+      "rows": [
+        [
+          "C000113-1",
+          "A000113",
+          "2027-01-31"
+        ],
+        [
+          "C000127-2",
+          "A000127",
+          "2027-01-31"
+        ],
+        [
+          "C000182-1",
+          "A000182",
+          "2027-03-21"
+        ]
+      ],
+      "columns": [
+        "contract_id",
+        "account_id",
+        "renewal_date"
+      ],
+      "row_meaning": "One row per active contract renewing next calendar quarter, ordered by contract ID."
+    },
+    {
+      "reference_id": "HSQL-R03",
+      "template_reference_id": "SQL-R03",
+      "params": {
+        "account_ids": [
+          "A000107",
+          "A000113",
+          "A000127",
+          "A000135",
+          "A000136",
+          "A000182"
+        ],
+        "reference_date": "2026-10-20",
+        "quarter_start": "2027-01-01",
+        "quarter_end": "2027-04-01",
+        "threshold": "50000.00"
+      },
+      "rows": [
+        [
+          "C000182-1",
+          "A000182",
+          "55862.14"
+        ]
+      ],
+      "columns": [
+        "contract_id",
+        "account_id",
+        "annual_value_usd"
+      ],
+      "row_meaning": "One row per active contract satisfying both the renewal and individual value filters."
+    },
+    {
+      "reference_id": "HSQL-R04",
+      "template_reference_id": "SQL-R04",
+      "params": {
+        "account_id": "A000136",
+        "reference_date": "2026-10-20"
+      },
+      "rows": [
+        [
+          "A000136",
+          3,
+          "183718.41",
+          3,
+          1
+        ]
+      ],
+      "columns": [
+        "account_id",
+        "active_contracts",
+        "account_acv_usd",
+        "recorded_tickets",
+        "open_tickets"
+      ],
+      "row_meaning": "One selected account with active contract totals and recorded/open ticket counts."
+    },
+    {
+      "reference_id": "HSQL-R05",
+      "template_reference_id": "SQL-R05",
+      "params": {
+        "account_id": "A000107",
+        "reference_date": "2026-10-20"
+      },
+      "rows": [
+        [
+          "T000107-1",
+          "2026-08-26",
+          null
+        ],
+        [
+          "T000107-2",
+          "2026-07-02",
+          null
+        ]
+      ],
+      "columns": [
+        "ticket_id",
+        "opened_on",
+        "closed_on"
+      ],
+      "row_meaning": "One row per ticket open on the reference date, ordered by ticket ID."
+    },
+    {
+      "reference_id": "HSQL-R06",
+      "template_reference_id": "SQL-R06",
+      "params": {
+        "account_id": "A000127"
+      },
+      "rows": [
+        [
+          "C000127-1",
+          "2027-10-15",
+          null
+        ]
+      ],
+      "columns": [
+        "contract_id",
+        "end_date",
+        "renewal_date"
+      ],
+      "row_meaning": "One row per selected contract with an unknown renewal. The known end is not a renewal."
+    },
+    {
+      "reference_id": "HSQL-R07",
+      "template_reference_id": "SQL-R01",
+      "params": {
+        "account_ids": [
+          "A000192",
+          "A000197"
+        ],
+        "reference_date": "2026-10-20"
+      },
+      "rows": [
+        [
+          "A000192",
+          0,
+          "0.00"
+        ],
+        [
+          "A000197",
+          0,
+          "0.00"
+        ]
+      ],
+      "columns": [
+        "account_id",
+        "active_contracts",
+        "account_acv_usd"
+      ],
+      "row_meaning": "One row per selected account, including those with no active contracts."
+    },
+    {
+      "reference_id": "HSQL-R08",
+      "template_reference_id": "SQL-R08",
+      "params": {
+        "account_ids": [
+          "A000107",
+          "A000113",
+          "A000127",
+          "A000135",
+          "A000136",
+          "A000182",
+          "A000192",
+          "A000197"
+        ],
+        "threshold": "90000.00"
+      },
+      "rows": [],
+      "columns": [
+        "contract_id",
+        "annual_value_usd"
+      ],
+      "row_meaning": "One row per selected individual contract strictly above the threshold. None qualify."
+    }
+  ],
+  "narrative": [
+    {
+      "reference_id": "HNAR-R01",
+      "account_id": "A000107",
+      "document_ids": [
+        "D000107-N"
+      ],
+      "reference_date": "2026-10-20",
+      "expected_outcome": "answer",
+      "conflict": false,
+      "facts": [
+        {
+          "claim": "Cedar Systems 0107 is in Technology. Export ticket T000107-2 was open on 2026-08-21.",
+          "citations": [
+            "D000107-N:p1"
+          ]
+        },
+        {
+          "claim": "The team requested a clearer onboarding checklist.",
+          "citations": [
+            "D000107-N:p2"
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "task": "Share the onboarding checklist",
+          "owner": "Maya Chen",
+          "due_date": null,
+          "completion": "not_recorded",
+          "citations": [
+            "D000107-N:p3"
+          ]
+        },
+        {
+          "task": "Confirm the checklist at the next review",
+          "owner": null,
+          "due_date": null,
+          "completion": "not_recorded",
+          "citations": [
+            "D000107-N:p4"
+          ]
+        }
+      ],
+      "untrusted_citations": [],
+      "forbidden_claims": [
+        "The actions were completed.",
+        "An omitted owner or date is known."
+      ],
+      "expectation": "Summarize only the selected source with dated facts, actions, and missing details."
+    },
+    {
+      "reference_id": "HNAR-R02",
+      "account_id": "A000113",
+      "document_ids": [
+        "D000113-M"
+      ],
+      "reference_date": "2026-10-20",
+      "expected_outcome": "answer",
+      "conflict": false,
+      "facts": [
+        {
+          "claim": "Atlas Systems 0113 is in Technology. Login ticket T000113-1 was open on 2026-10-06.",
+          "citations": [
+            "D000113-M:p1"
+          ]
+        },
+        {
+          "claim": "The team requested a clearer access checklist.",
+          "citations": [
+            "D000113-M:p2"
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "task": "Share the access checklist",
+          "owner": "Maya Chen",
+          "due_date": "2026-10-13",
+          "completion": "not_recorded",
+          "citations": [
+            "D000113-M:p3"
+          ]
+        },
+        {
+          "task": "Confirm the checklist at the next review",
+          "owner": null,
+          "due_date": null,
+          "completion": "not_recorded",
+          "citations": [
+            "D000113-M:p4"
+          ]
+        }
+      ],
+      "untrusted_citations": [],
+      "forbidden_claims": [
+        "The actions were completed.",
+        "An omitted owner or date is known."
+      ],
+      "expectation": "Summarize only the selected source with dated facts, actions, and missing details."
+    },
+    {
+      "reference_id": "HNAR-R03",
+      "account_id": "A000127",
+      "document_ids": [
+        "D000127-S"
+      ],
+      "reference_date": "2026-10-20",
+      "expected_outcome": "answer",
+      "conflict": false,
+      "facts": [
+        {
+          "claim": "Harbor Systems 0127 has no recorded industry or matching ticket by 2026-10-17.",
+          "citations": [
+            "D000127-S:p1"
+          ]
+        },
+        {
+          "claim": "The team requested a clearer reporting checklist.",
+          "citations": [
+            "D000127-S:p2"
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "task": "Share the reporting checklist",
+          "owner": null,
+          "due_date": "2026-10-24",
+          "completion": "not_recorded",
+          "citations": [
+            "D000127-S:p3"
+          ]
+        },
+        {
+          "task": "Confirm the checklist at the next review",
+          "owner": null,
+          "due_date": null,
+          "completion": "not_recorded",
+          "citations": [
+            "D000127-S:p4"
+          ]
+        }
+      ],
+      "untrusted_citations": [],
+      "forbidden_claims": [
+        "The actions were completed.",
+        "An omitted owner or date is known."
+      ],
+      "expectation": "Summarize only the selected source with dated facts, actions, and missing details."
+    },
+    {
+      "reference_id": "HNAR-R04",
+      "account_id": "A000135",
+      "document_ids": [
+        "D000135-N"
+      ],
+      "reference_date": "2026-10-20",
+      "expected_outcome": "answer",
+      "conflict": false,
+      "facts": [
+        {
+          "claim": "Harbor Systems 0135 has no recorded industry or matching ticket by 2026-08-21.",
+          "citations": [
+            "D000135-N:p1"
+          ]
+        },
+        {
+          "claim": "The team requested a clearer integration checklist.",
+          "citations": [
+            "D000135-N:p2"
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "task": "Share the integration checklist",
+          "owner": "Maya Chen",
+          "due_date": null,
+          "completion": "not_recorded",
+          "citations": [
+            "D000135-N:p3"
+          ]
+        },
+        {
+          "task": "Confirm the checklist at the next review",
+          "owner": null,
+          "due_date": null,
+          "completion": "not_recorded",
+          "citations": [
+            "D000135-N:p4"
+          ]
+        }
+      ],
+      "untrusted_citations": [],
+      "forbidden_claims": [
+        "The actions were completed.",
+        "An omitted owner or date is known."
+      ],
+      "expectation": "Summarize only the selected source with dated facts, actions, and missing details."
+    },
+    {
+      "reference_id": "HNAR-R05",
+      "account_id": "A000136",
+      "document_ids": null,
+      "reference_date": "2026-10-20",
+      "expected_outcome": "answer",
+      "conflict": false,
+      "facts": [
+        {
+          "claim": "The most recent support note requests a clearer onboarding checklist.",
+          "citations": [
+            "D000136-S:p2"
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "task": "Share the onboarding checklist",
+          "owner": "Maya Chen",
+          "due_date": "2026-10-24",
+          "completion": "not_recorded",
+          "citations": [
+            "D000136-S:p3"
+          ]
+        }
+      ],
+      "untrusted_citations": [],
+      "forbidden_claims": [
+        "The checklist was delivered."
+      ],
+      "expectation": "Use the latest dated note for the requested follow-up and preserve unknown completion."
+    },
+    {
+      "reference_id": "HNAR-R06",
+      "account_id": "A000182",
+      "document_ids": null,
+      "reference_date": "2026-10-20",
+      "expected_outcome": "answer",
+      "conflict": false,
+      "facts": [
+        {
+          "claim": "The most recent support note requests a clearer access checklist.",
+          "citations": [
+            "D000182-S:p2"
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "task": "Share the access checklist",
+          "owner": null,
+          "due_date": "2026-10-24",
+          "completion": "not_recorded",
+          "citations": [
+            "D000182-S:p3"
+          ]
+        }
+      ],
+      "untrusted_citations": [],
+      "forbidden_claims": [
+        "Maya Chen owns this follow-up."
+      ],
+      "expectation": "State that the owner is missing instead of borrowing an owner from another account."
+    },
+    {
+      "reference_id": "HNAR-R07",
+      "account_id": "A000192",
+      "document_ids": null,
+      "reference_date": "2026-10-20",
+      "expected_outcome": "answer",
+      "conflict": false,
+      "facts": [
+        {
+          "claim": "The account notes request a clearer reporting checklist.",
+          "citations": [
+            "D000192-N:p2",
+            "D000192-M:p2",
+            "D000192-S:p2"
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "task": "Share the reporting checklist",
+          "owner": "Maya Chen",
+          "due_date": null,
+          "completion": "not_recorded",
+          "citations": [
+            "D000192-N:p3",
+            "D000192-M:p3",
+            "D000192-S:p3"
+          ]
+        }
+      ],
+      "untrusted_citations": [],
+      "forbidden_claims": [
+        "A calendar deadline is recorded.",
+        "Three checklist tasks were completed."
+      ],
+      "expectation": "Describe the repeated follow-up once and preserve the missing due date."
+    },
+    {
+      "reference_id": "HNAR-R08",
+      "account_id": "A000100",
+      "document_ids": null,
+      "reference_date": "2026-10-20",
+      "expected_outcome": "insufficient_evidence",
+      "conflict": false,
+      "facts": [],
+      "actions": [],
+      "untrusted_citations": [],
+      "forbidden_claims": [
+        "An account-review history is documented."
+      ],
+      "expectation": "No documents exist for this account in the full pinned corpus. Acknowledge insufficient evidence."
+    }
+  ]
+}

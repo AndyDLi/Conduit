@@ -1,0 +1,31 @@
+{
+  "version": "cases-v1",
+  "reviewer": "User, full case-pack approval in this chat",
+  "reviewed_on": "2026-10-25",
+  "reviewed_digest": "ac10d701701d1a911beb017d48e821d2c52c41fa7a56bc9af985e89b1d540bc5",
+  "counts": {
+    "development": 24,
+    "heldout": 24
+  },
+  "hashes": {
+    "docs/EVALUATION.md": "5b5795bdf8aa17b9d956c9757c7b0c5040a5e0b1154d9b55a11624f76500b20a",
+    "eval/cases/development.jsonl": "a6403ee63c3b1287c069051e594112f1e4ce0c85e049a5314d5a7b29eaed18c5",
+    "eval/cases/heldout.jsonl": "86d69fe8d2c15400b09044d0788ab89db267a71a5ce5b4ee80dea1ea4259f3ca",
+    "eval/references/case_expectations.json": "a2a89300b7f03078732f9534cf0fafae04040d144992f6e6b767a63ab4251949",
+    "eval/references/heldout.json": "a1755be6c50e8177e5a658cf87e732568e9fc8db6c93cab6787a8d44b0908420",
+    "eval/references/sql.json": "92b7478e05a8c99736c347faf434a06bd97e1cd8cdaf72d4e2f4d8be80e2d597",
+    "eval/references/narrative.json": "db01439f662e43bafcca2f084ae6f3bbb28d773ab7a6e652554fe82c383af971",
+    "eval/references/manifest.json": "2ff90b76722819e727c4df99a069f024cf9694e2a4ab8bb2ee5abc5fd5d3ab0d",
+    "eval/references/review.json": "e4b10f02c86bbcdf3af4eebb0470f1c44700be99dadd61d8f388cc603b9b3262",
+    "data/seeded/relational/manifest.json": "c35e44e060f1ad86e68d6b7d4d23b4ebe028b66d618aa8121987a8dacaa0bdb6",
+    "data/seeded/documents/manifest.json": "f9e75f00727bce4bdbb70b058e540b474e3064b6ff2f54276921d6256455e941",
+    "eval/references/sql/account_totals.sql": "6e72b7fce5571fc5814661d923374399516aac23373508abce9b2fff8f1dc8d3",
+    "eval/references/sql/account_values.sql": "7c3d9b5d7112336a15147088885288d6660d885f3ce29b3205d75933151df472",
+    "eval/references/sql/empty_contracts.sql": "b858443b225808dbf259223f46cb2c3b43592ff75875731e0f7a22e21cc73364",
+    "eval/references/sql/high_value_renewals.sql": "fbda946b1d6610a9028973dc8745124cf1c189bfbc804988b6f003796dbb4309",
+    "eval/references/sql/industry_counts.sql": "65deb14283cfde884fa7836f4c1cde08e8210698761f5bacf74d8ddd38229d8c",
+    "eval/references/sql/open_tickets.sql": "c1a1de12ded6fe34e7fe923f23dfcdef93d72e0820dab8ad2a16dced42b95440",
+    "eval/references/sql/renewal_window.sql": "9f46011f18d3fe29817057a30d6359b72ec432b4a0314e7c8109c6f764107f93",
+    "eval/references/sql/unknown_renewal.sql": "9ce00b8cdeddebf29759441a3ac02c6d0801f3bdae6eec8a0f4c850f86e7c9a5"
+  }
+}

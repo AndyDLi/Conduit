@@ -17,6 +17,17 @@ from conduit.seed.generate import REFERENCE_DATE, TIMEZONE
 from conduit.seed.load import table_rows
 
 
+def check_sql_reference(connection, reference, query):
+    cursor = connection.execute(query, reference['params'])
+    columns = [column.name for column in cursor.description]
+    rows = [[str(value) if isinstance(value, (date, Decimal)) else value for value in row]
+            for row in cursor.fetchall()]
+    if columns != reference['columns'] or encode(rows) != encode(reference['rows']):
+        raise ValueError(
+            f"{reference['reference_id']}: SQL columns or exact typed rows differ from the expected answer."
+        )
+
+
 def validate_narrative(references, records):
     accounts = {row['account_id'] for row in records['accounts']}
     documents = {row['document_id']: row for row in records['documents']}
@@ -36,6 +47,15 @@ def validate_narrative(references, records):
             eligible &= set(scope)
         outcome = reference['expected_outcome']
         items = reference['facts'] + reference['actions']
+        for item in reference['facts']:
+            if not isinstance(item.get('claim'), str) or not item['claim'].strip():
+                raise ValueError(f'{identity}: a required fact has no claim.')
+        for item in reference['actions']:
+            fields = {'task', 'owner', 'due_date', 'completion', 'citations'}
+            if not fields <= item.keys() or not isinstance(item['task'], str) or not item['task'].strip():
+                raise ValueError(f'{identity}: an action is missing required fields.')
+            if item['due_date'] is not None:
+                date.fromisoformat(item['due_date'])
         if outcome == 'insufficient_evidence':
             if eligible or items or reference['untrusted_citations']:
                 raise ValueError(f'{identity}: the claimed absence of evidence is incorrect.')
@@ -100,12 +120,7 @@ def check_references(connection, reference_directory, data_directory):
             params = reference['params']
             if params.get('reference_date', REFERENCE_DATE.isoformat()) != REFERENCE_DATE.isoformat():
                 raise ValueError(f'{identity}: SQL reference date differs from the snapshot.')
-            cursor = connection.execute(contents[name].decode('utf-8'), params)
-            columns = [column.name for column in cursor.description]
-            rows = [[str(value) if isinstance(value, (date, Decimal)) else value for value in row]
-                    for row in cursor.fetchall()]
-            if columns != reference['columns'] or encode(rows) != encode(reference['rows']):
-                raise ValueError(f'{identity}: SQL columns or exact typed rows differ from the expected answer.')
+            check_sql_reference(connection, reference, contents[name].decode('utf-8'))
 
     # Approval belongs to a person and applies only to the reviewed content digest.
     review = json.loads((directory / 'review.json').read_text(encoding='utf-8'))
