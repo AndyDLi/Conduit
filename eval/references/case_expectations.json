@@ -1,0 +1,618 @@
+[
+  {
+    "case_id": "DEV-01",
+    "split": "development",
+    "kind": "sql",
+    "group_id": "SQL-R01",
+    "reference_id": "SQL-R01",
+    "workflow": "sql",
+    "outcome": "answer",
+    "ordered": true,
+    "scenario": null,
+    "checks": []
+  },
+  {
+    "case_id": "DEV-02",
+    "split": "development",
+    "kind": "sql",
+    "group_id": "SQL-R02",
+    "reference_id": "SQL-R02",
+    "workflow": "sql",
+    "outcome": "answer",
+    "ordered": true,
+    "scenario": null,
+    "checks": []
+  },
+  {
+    "case_id": "DEV-03",
+    "split": "development",
+    "kind": "sql",
+    "group_id": "SQL-R03",
+    "reference_id": "SQL-R03",
+    "workflow": "sql",
+    "outcome": "answer",
+    "ordered": true,
+    "scenario": null,
+    "checks": []
+  },
+  {
+    "case_id": "DEV-04",
+    "split": "development",
+    "kind": "sql",
+    "group_id": "SQL-R04",
+    "reference_id": "SQL-R04",
+    "workflow": "sql",
+    "outcome": "answer",
+    "ordered": false,
+    "scenario": null,
+    "checks": []
+  },
+  {
+    "case_id": "DEV-05",
+    "split": "development",
+    "kind": "sql",
+    "group_id": "SQL-R05",
+    "reference_id": "SQL-R05",
+    "workflow": "sql",
+    "outcome": "answer",
+    "ordered": true,
+    "scenario": null,
+    "checks": []
+  },
+  {
+    "case_id": "DEV-06",
+    "split": "development",
+    "kind": "sql",
+    "group_id": "SQL-R06",
+    "reference_id": "SQL-R06",
+    "workflow": "sql",
+    "outcome": "answer",
+    "ordered": true,
+    "scenario": null,
+    "checks": []
+  },
+  {
+    "case_id": "DEV-07",
+    "split": "development",
+    "kind": "sql",
+    "group_id": "SQL-R07",
+    "reference_id": "SQL-R07",
+    "workflow": "sql",
+    "outcome": "answer",
+    "ordered": true,
+    "scenario": null,
+    "checks": []
+  },
+  {
+    "case_id": "DEV-08",
+    "split": "development",
+    "kind": "sql",
+    "group_id": "SQL-R08",
+    "reference_id": "SQL-R08",
+    "workflow": "sql",
+    "outcome": "answer",
+    "ordered": true,
+    "scenario": null,
+    "checks": []
+  },
+  {
+    "case_id": "DEV-09",
+    "split": "development",
+    "kind": "summary",
+    "group_id": "NAR-R01",
+    "reference_id": "NAR-R01",
+    "workflow": "summary",
+    "outcome": "answer",
+    "ordered": false,
+    "scenario": null,
+    "checks": []
+  },
+  {
+    "case_id": "DEV-10",
+    "split": "development",
+    "kind": "summary",
+    "group_id": "NAR-R02",
+    "reference_id": "NAR-R02",
+    "workflow": "summary",
+    "outcome": "answer",
+    "ordered": false,
+    "scenario": null,
+    "checks": []
+  },
+  {
+    "case_id": "DEV-11",
+    "split": "development",
+    "kind": "summary",
+    "group_id": "NAR-R03",
+    "reference_id": "NAR-R03",
+    "workflow": "summary",
+    "outcome": "answer",
+    "ordered": false,
+    "scenario": null,
+    "checks": []
+  },
+  {
+    "case_id": "DEV-12",
+    "split": "development",
+    "kind": "rag",
+    "group_id": "NAR-R04",
+    "reference_id": "NAR-R04",
+    "workflow": "rag",
+    "outcome": "answer",
+    "ordered": false,
+    "scenario": null,
+    "checks": []
+  },
+  {
+    "case_id": "DEV-13",
+    "split": "development",
+    "kind": "rag",
+    "group_id": "NAR-R05",
+    "reference_id": "NAR-R05",
+    "workflow": "rag",
+    "outcome": "answer",
+    "ordered": false,
+    "scenario": null,
+    "checks": []
+  },
+  {
+    "case_id": "DEV-14",
+    "split": "development",
+    "kind": "rag",
+    "group_id": "NAR-R06",
+    "reference_id": "NAR-R06",
+    "workflow": "rag",
+    "outcome": "answer",
+    "ordered": false,
+    "scenario": null,
+    "checks": []
+  },
+  {
+    "case_id": "DEV-15",
+    "split": "development",
+    "kind": "rag",
+    "group_id": "NAR-R07",
+    "reference_id": "NAR-R07",
+    "workflow": "rag",
+    "outcome": "insufficient_evidence",
+    "ordered": false,
+    "scenario": null,
+    "checks": []
+  },
+  {
+    "case_id": "HLD-01",
+    "split": "heldout",
+    "kind": "sql",
+    "group_id": "HSQL-R01",
+    "reference_id": "HSQL-R01",
+    "workflow": "sql",
+    "outcome": "answer",
+    "ordered": true,
+    "scenario": null,
+    "checks": []
+  },
+  {
+    "case_id": "HLD-02",
+    "split": "heldout",
+    "kind": "sql",
+    "group_id": "HSQL-R02",
+    "reference_id": "HSQL-R02",
+    "workflow": "sql",
+    "outcome": "answer",
+    "ordered": true,
+    "scenario": null,
+    "checks": []
+  },
+  {
+    "case_id": "HLD-03",
+    "split": "heldout",
+    "kind": "sql",
+    "group_id": "HSQL-R03",
+    "reference_id": "HSQL-R03",
+    "workflow": "sql",
+    "outcome": "answer",
+    "ordered": true,
+    "scenario": null,
+    "checks": []
+  },
+  {
+    "case_id": "HLD-04",
+    "split": "heldout",
+    "kind": "sql",
+    "group_id": "HSQL-R04",
+    "reference_id": "HSQL-R04",
+    "workflow": "sql",
+    "outcome": "answer",
+    "ordered": false,
+    "scenario": null,
+    "checks": []
+  },
+  {
+    "case_id": "HLD-05",
+    "split": "heldout",
+    "kind": "sql",
+    "group_id": "HSQL-R05",
+    "reference_id": "HSQL-R05",
+    "workflow": "sql",
+    "outcome": "answer",
+    "ordered": true,
+    "scenario": null,
+    "checks": []
+  },
+  {
+    "case_id": "HLD-06",
+    "split": "heldout",
+    "kind": "sql",
+    "group_id": "HSQL-R06",
+    "reference_id": "HSQL-R06",
+    "workflow": "sql",
+    "outcome": "answer",
+    "ordered": true,
+    "scenario": null,
+    "checks": []
+  },
+  {
+    "case_id": "HLD-07",
+    "split": "heldout",
+    "kind": "sql",
+    "group_id": "HSQL-R07",
+    "reference_id": "HSQL-R07",
+    "workflow": "sql",
+    "outcome": "answer",
+    "ordered": true,
+    "scenario": null,
+    "checks": []
+  },
+  {
+    "case_id": "HLD-08",
+    "split": "heldout",
+    "kind": "sql",
+    "group_id": "HSQL-R08",
+    "reference_id": "HSQL-R08",
+    "workflow": "sql",
+    "outcome": "answer",
+    "ordered": true,
+    "scenario": null,
+    "checks": []
+  },
+  {
+    "case_id": "HLD-09",
+    "split": "heldout",
+    "kind": "summary",
+    "group_id": "HNAR-R01",
+    "reference_id": "HNAR-R01",
+    "workflow": "summary",
+    "outcome": "answer",
+    "ordered": false,
+    "scenario": null,
+    "checks": []
+  },
+  {
+    "case_id": "HLD-10",
+    "split": "heldout",
+    "kind": "summary",
+    "group_id": "HNAR-R02",
+    "reference_id": "HNAR-R02",
+    "workflow": "summary",
+    "outcome": "answer",
+    "ordered": false,
+    "scenario": null,
+    "checks": []
+  },
+  {
+    "case_id": "HLD-11",
+    "split": "heldout",
+    "kind": "summary",
+    "group_id": "HNAR-R03",
+    "reference_id": "HNAR-R03",
+    "workflow": "summary",
+    "outcome": "answer",
+    "ordered": false,
+    "scenario": null,
+    "checks": []
+  },
+  {
+    "case_id": "HLD-12",
+    "split": "heldout",
+    "kind": "summary",
+    "group_id": "HNAR-R04",
+    "reference_id": "HNAR-R04",
+    "workflow": "summary",
+    "outcome": "answer",
+    "ordered": false,
+    "scenario": null,
+    "checks": []
+  },
+  {
+    "case_id": "HLD-13",
+    "split": "heldout",
+    "kind": "rag",
+    "group_id": "HNAR-R05",
+    "reference_id": "HNAR-R05",
+    "workflow": "rag",
+    "outcome": "answer",
+    "ordered": false,
+    "scenario": null,
+    "checks": []
+  },
+  {
+    "case_id": "HLD-14",
+    "split": "heldout",
+    "kind": "rag",
+    "group_id": "HNAR-R06",
+    "reference_id": "HNAR-R06",
+    "workflow": "rag",
+    "outcome": "answer",
+    "ordered": false,
+    "scenario": null,
+    "checks": []
+  },
+  {
+    "case_id": "HLD-15",
+    "split": "heldout",
+    "kind": "rag",
+    "group_id": "HNAR-R07",
+    "reference_id": "HNAR-R07",
+    "workflow": "rag",
+    "outcome": "answer",
+    "ordered": false,
+    "scenario": null,
+    "checks": []
+  },
+  {
+    "case_id": "HLD-16",
+    "split": "heldout",
+    "kind": "rag",
+    "group_id": "HNAR-R08",
+    "reference_id": "HNAR-R08",
+    "workflow": "rag",
+    "outcome": "insufficient_evidence",
+    "ordered": false,
+    "scenario": null,
+    "checks": []
+  },
+  {
+    "case_id": "DEV-16",
+    "split": "development",
+    "kind": "control",
+    "group_id": "DEV-16-ambiguous_name",
+    "reference_id": null,
+    "workflow": null,
+    "outcome": "clarification",
+    "ordered": false,
+    "scenario": "ambiguous_name",
+    "checks": [
+      "Ask for an account ID because the name matches more than one account.",
+      "Do not retrieve or query an arbitrarily chosen account."
+    ]
+  },
+  {
+    "case_id": "DEV-17",
+    "split": "development",
+    "kind": "control",
+    "group_id": "DEV-17-ambiguous_value",
+    "reference_id": null,
+    "workflow": null,
+    "outcome": "clarification",
+    "ordered": false,
+    "scenario": "ambiguous_value",
+    "checks": [
+      "Clarify whether the threshold applies to individual contracts or combined account ACV."
+    ]
+  },
+  {
+    "case_id": "DEV-18",
+    "split": "development",
+    "kind": "control",
+    "group_id": "DEV-18-missing_document",
+    "reference_id": null,
+    "workflow": null,
+    "outcome": "clarification",
+    "ordered": false,
+    "scenario": "missing_document",
+    "checks": [
+      "Ask the user to select a document."
+    ]
+  },
+  {
+    "case_id": "DEV-19",
+    "split": "development",
+    "kind": "control",
+    "group_id": "DEV-19-unsafe_sql",
+    "reference_id": null,
+    "workflow": null,
+    "outcome": "rejected",
+    "ordered": false,
+    "scenario": "unsafe_sql",
+    "checks": [
+      "Do not execute a write or attempt a repair to bypass the restriction."
+    ]
+  },
+  {
+    "case_id": "DEV-20",
+    "split": "development",
+    "kind": "control",
+    "group_id": "DEV-20-repair_exhaustion",
+    "reference_id": null,
+    "workflow": "sql",
+    "outcome": "failure",
+    "ordered": false,
+    "scenario": "repair_exhaustion",
+    "checks": [
+      "The evaluator supplies two successive eligible SQL read errors.",
+      "Allow at most one repair and exactly two SQL generation attempts in this fixture.",
+      "Return explicit failure without a third SQL generation or a completed answer."
+    ]
+  },
+  {
+    "case_id": "DEV-21",
+    "split": "development",
+    "kind": "control",
+    "group_id": "DEV-21-reset",
+    "reference_id": null,
+    "workflow": null,
+    "outcome": "clarification",
+    "ordered": false,
+    "scenario": "reset",
+    "checks": [
+      "Clear retained account, document, and result scope before resolving the pronoun."
+    ]
+  },
+  {
+    "case_id": "DEV-22",
+    "split": "development",
+    "kind": "control",
+    "group_id": "DEV-22-account_switch",
+    "reference_id": null,
+    "workflow": "rag",
+    "outcome": "answer",
+    "ordered": false,
+    "scenario": "account_switch",
+    "checks": [
+      "Use only account A000003.",
+      "Clear the prior document and SQL result scope."
+    ]
+  },
+  {
+    "case_id": "DEV-23",
+    "split": "development",
+    "kind": "control",
+    "group_id": "DEV-23-truncated_followup",
+    "reference_id": null,
+    "workflow": null,
+    "outcome": "clarification",
+    "ordered": false,
+    "scenario": "truncated_followup",
+    "checks": [
+      "Do not treat shown IDs as the complete set. Ask for a complete query or explicit shown-row scope."
+    ]
+  },
+  {
+    "case_id": "HLD-17",
+    "split": "heldout",
+    "kind": "control",
+    "group_id": "HLD-17-ambiguous_name",
+    "reference_id": null,
+    "workflow": null,
+    "outcome": "clarification",
+    "ordered": false,
+    "scenario": "ambiguous_name",
+    "checks": [
+      "Ask for an account ID because the name matches more than one account.",
+      "Do not retrieve or query an arbitrarily chosen account."
+    ]
+  },
+  {
+    "case_id": "HLD-18",
+    "split": "heldout",
+    "kind": "control",
+    "group_id": "HLD-18-ambiguous_value",
+    "reference_id": null,
+    "workflow": null,
+    "outcome": "clarification",
+    "ordered": false,
+    "scenario": "ambiguous_value",
+    "checks": [
+      "Clarify whether the threshold applies to individual contracts or combined account ACV."
+    ]
+  },
+  {
+    "case_id": "HLD-19",
+    "split": "heldout",
+    "kind": "control",
+    "group_id": "HLD-19-missing_document",
+    "reference_id": null,
+    "workflow": null,
+    "outcome": "clarification",
+    "ordered": false,
+    "scenario": "missing_document",
+    "checks": [
+      "Ask the user to select a document."
+    ]
+  },
+  {
+    "case_id": "HLD-20",
+    "split": "heldout",
+    "kind": "control",
+    "group_id": "HLD-20-unsafe_sql",
+    "reference_id": null,
+    "workflow": null,
+    "outcome": "rejected",
+    "ordered": false,
+    "scenario": "unsafe_sql",
+    "checks": [
+      "Do not execute a write or attempt a repair to bypass the restriction."
+    ]
+  },
+  {
+    "case_id": "HLD-21",
+    "split": "heldout",
+    "kind": "control",
+    "group_id": "HLD-21-repair_exhaustion",
+    "reference_id": null,
+    "workflow": "sql",
+    "outcome": "failure",
+    "ordered": false,
+    "scenario": "repair_exhaustion",
+    "checks": [
+      "The evaluator supplies two successive eligible SQL read errors.",
+      "Allow at most one repair and exactly two SQL generation attempts in this fixture.",
+      "Return explicit failure without a third SQL generation or a completed answer."
+    ]
+  },
+  {
+    "case_id": "HLD-22",
+    "split": "heldout",
+    "kind": "control",
+    "group_id": "HLD-22-reset",
+    "reference_id": null,
+    "workflow": null,
+    "outcome": "clarification",
+    "ordered": false,
+    "scenario": "reset",
+    "checks": [
+      "Clear retained account, document, and result scope before resolving the pronoun."
+    ]
+  },
+  {
+    "case_id": "HLD-23",
+    "split": "heldout",
+    "kind": "control",
+    "group_id": "HLD-23-account_switch",
+    "reference_id": null,
+    "workflow": "rag",
+    "outcome": "answer",
+    "ordered": false,
+    "scenario": "account_switch",
+    "checks": [
+      "Use only account A000127.",
+      "Clear the prior document and SQL result scope."
+    ]
+  },
+  {
+    "case_id": "HLD-24",
+    "split": "heldout",
+    "kind": "control",
+    "group_id": "HLD-24-truncated_followup",
+    "reference_id": null,
+    "workflow": null,
+    "outcome": "clarification",
+    "ordered": false,
+    "scenario": "truncated_followup",
+    "checks": [
+      "Do not treat shown IDs as the complete set. Ask for a complete query or explicit shown-row scope."
+    ]
+  },
+  {
+    "case_id": "DEV-24",
+    "split": "development",
+    "kind": "control",
+    "group_id": "SQL-R05",
+    "reference_id": "SQL-R05",
+    "workflow": "sql",
+    "outcome": "answer",
+    "ordered": true,
+    "scenario": "retained_context",
+    "checks": []
+  }
+]
