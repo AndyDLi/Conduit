@@ -16,13 +16,13 @@ from conduit.db.connection import connect
 
 class BootstrapTests(unittest.TestCase):
     def setUp(self):
-        self.admin = connect()
-        self.admin.autocommit = True
-        self.addCleanup(self.admin.close)
-        self.name = 'conduit_test_' + uuid4().hex
-        self.admin.execute(sql.SQL('CREATE DATABASE {}').format(sql.Identifier(self.name)))
-        self.addCleanup(self.admin.execute, sql.SQL('DROP DATABASE {}').format(sql.Identifier(self.name)))
-        self.db = psycopg.connect(dbname=self.name, connect_timeout=5)
+        admin = connect()
+        admin.autocommit = True
+        self.addCleanup(admin.close)
+        name = 'conduit_test_' + uuid4().hex
+        admin.execute(sql.SQL('CREATE DATABASE {}').format(sql.Identifier(name)))
+        self.addCleanup(admin.execute, sql.SQL('DROP DATABASE {}').format(sql.Identifier(name)))
+        self.db = psycopg.connect(dbname=name, connect_timeout=5)
         self.addCleanup(self.db.close)
 
     def test_fresh_schema_versions_and_nullable_records(self):

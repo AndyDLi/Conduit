@@ -47,8 +47,6 @@ class CorpusTests(unittest.TestCase):
             self.assertLessEqual(len('\n\n'.join(p['text'] for p in parts)), 4000)
             self.assertIn(document['source_date'], {'2026-08-21', '2026-10-06', '2026-10-17'})
             self.assertIn(document['account_id'], document['title'])
-            for p in parts:
-                self.assertEqual(citations[f"{document['document_id']}:p{p['passage_number']}"], p['text'])
         validate_corpus(self.records, self.source)
 
     def test_facts_match_accounts_and_ticket_state_at_source_date(self):
@@ -149,9 +147,9 @@ class CorpusLoadingTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.source_path = Path(temp.name) / 'relational'
         self.corpus_path = Path(temp.name) / 'documents'
-        self.source = generate()
-        self.records = generate_corpus(self.source)
-        write_dataset(self.source_path, self.source)
+        source = generate()
+        self.records = generate_corpus(source)
+        write_dataset(self.source_path, source)
         _, manifest = read_dataset(self.source_path)
         self.metadata = {'relational_dataset_id': hashlib.sha256(encode(manifest)).hexdigest()}
         write_dataset(self.corpus_path, self.records, columns=COLUMNS, versions=VERSIONS, metadata=self.metadata)

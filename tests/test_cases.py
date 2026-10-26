@@ -217,3 +217,11 @@ class CaseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             freeze_cases(self.db, self.root, 'Test reviewer', '2026-10-25', reviewed_digest)
         self.assertFalse(self.freeze_path.exists())
+
+    def test_narrative_request_date_must_match_reference(self):
+        cases = self.read('eval/cases/development.jsonl')
+        selected = next(case for case in cases if case['case_id'] == 'DEV-09')
+        selected['input']['reference_date'] = '2026-10-19'
+        self.write('eval/cases/development.jsonl', cases)
+        with self.assertRaisesRegex(ValueError, 'date'):
+            self.check()

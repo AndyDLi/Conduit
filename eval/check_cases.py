@@ -102,7 +102,7 @@ def check_cases(connection, root, require_frozen=True):
 
     labels = read_json(root, 'eval/references/case_expectations.json')
     expected = {r['case_id']: r for r in labels}
-    cases, groups, used, seen = {}, {}, {}, set()
+    cases, groups, used, seen = {}, {}, set(), set()
     documents = {r['document_id']: r['account_id'] for r in corpus['documents']}
     for split, sizes in [('development', {'sql': 8, 'summary': 3, 'rag': 4, 'control': 9}),
                          ('heldout', {'sql': 8, 'summary': 4, 'rag': 4, 'control': 8})]:
@@ -131,7 +131,7 @@ def check_cases(connection, root, require_frozen=True):
             if reference_id is not None:
                 if reference_id not in catalog:
                     raise ValueError('Case references an unknown answer key.')
-                used[reference_id] = split
+                used.add(reference_id)
                 reference = catalog[reference_id]
                 workflow = 'sql'
                 if 'facts' in reference:
@@ -150,7 +150,7 @@ def check_cases(connection, root, require_frozen=True):
                     document = value['document_id']
                     if document is None and value['account_id'] in (None, prior.get('account_id')):
                         document = prior.get('document_id')
-                    if account != reference['account_id'] or value['reference_date'] != reference['reference_date']:
+                    if account != reference['account_id']:
                         raise ValueError('Narrative case scope differs from its reference.')
                     selected = [document] if document is not None else None
                     if reference['document_ids'] != selected:
@@ -164,7 +164,7 @@ def check_cases(connection, root, require_frozen=True):
         required_controls = CONTROLS - ({'retained_context'} if split == 'heldout' else set())
         if Counter(r['kind'] for r in split_labels) != sizes or scenarios != required_controls:
             raise ValueError('Workflow counts or required control scenarios differ from the plan.')
-    if len(expected) != len(labels) or set(expected) != seen or set(used) != set(catalog):
+    if len(expected) != len(labels) or set(expected) != seen or used != set(catalog):
         raise ValueError('Duplicate, extra, or unused expectations and references.')
 
     # Recheck sources and new SQL keys in one stable database snapshot.

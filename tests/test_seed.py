@@ -82,12 +82,12 @@ class GenerationTests(unittest.TestCase):
 
 class LoadingTests(unittest.TestCase):
     def setUp(self):
-        self.admin = connect()
-        self.admin.autocommit = True
-        self.addCleanup(self.admin.close)
+        admin = connect()
+        admin.autocommit = True
+        self.addCleanup(admin.close)
         name = 'conduit_test_' + uuid4().hex
-        self.admin.execute(sql.SQL('CREATE DATABASE {}').format(sql.Identifier(name)))
-        self.addCleanup(self.admin.execute, sql.SQL('DROP DATABASE {}').format(sql.Identifier(name)))
+        admin.execute(sql.SQL('CREATE DATABASE {}').format(sql.Identifier(name)))
+        self.addCleanup(admin.execute, sql.SQL('DROP DATABASE {}').format(sql.Identifier(name)))
         self.db = psycopg.connect(dbname=name, connect_timeout=5)
         self.addCleanup(self.db.close)
         bootstrap(self.db)
