@@ -65,6 +65,8 @@ def generate_corpus(relational_records, seed=42):
                 'document_type': kind,
                 'source_date': source_date,
             })
+            
+            # citation locations
             records['document_passages'].extend(
                 {'document_id': document_id, 'passage_number': number, 'text': text}
                 for number, text in enumerate(paragraphs, 1)

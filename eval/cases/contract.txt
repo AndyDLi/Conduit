@@ -1,10 +1,38 @@
-# Evaluation and Follow-Up Contract
+Evaluation contract: cases-v1
 
-Approved design for Task 1.6 on 2026-10-25. The authored case pack still needs human review
-before its final freeze. This document defines behavior and scoring, not implemented chat features.
-Use the business definitions in [Domain and Data](DOMAIN_AND_DATA.md).
+Business definitions
 
-## Cases and separation
+- **Dates:** snapshot: 2026-10-20, `America/New_York`. Each request has an explicit reference date,
+  fixed for evaluations. Changing it cannot reveal unrecorded events. Generated contract starts,
+  ticket openings/closings, and source dates cannot exceed the snapshot, although planned ends and renewals may be later.
+- **Active customer:** has a contract where `start_date <= reference_date < end_date`.
+- **Annual contract value (ACV):** a contract's annual recurring USD value, excluding taxes and one-time fees.
+  Values are already annualized for all contract lengths, so do not multiply by 12, prorate, or treat them as earned revenue.
+  Account ACV sums active contracts, or zero if none.
+- **Renewal:** an opportunity, not a commitment. A missing renewal stays unknown even when the
+  end date is known. Current-customer renewal questions use active contracts unless asked otherwise.
+- **Next quarter:** the next calendar quarter. From the snapshot:
+  `2027-01-01 <= renewal_date < 2027-04-01`. Unknown dates do not qualify.
+- **Open ticket:** opened by the reference date, with no closing date or one after that date.
+  Status is derived from dates.
+- **Money and nulls:** transfer money as decimal strings, never floating-point numbers. Zero is
+  a known amount. Null means unknown, never zero or an empty string. Group missing industry as
+  unknown and include rows with missing optional fields in counts.
+- **Result rows:** return one row per account, contract, or ticket according to the question,
+  unless an aggregate is requested. Include IDs and explain the row meaning. Count customers by
+  distinct account IDs. Aggregate related tables separately or test for matching records to prevent
+  joins from inflating totals.
+- **Thresholds:** distinguish individual contract value from account ACV. Contract-value and renewal
+  filters must match the same contract.
+  Clarify ambiguous wording and state the interpretation.
+- **Evidence:** use database rows for exact values, dates, and counts, and use passages for cited narratives.
+  Preserve missing details and conflicts without overwriting database facts. Before ranking, restrict
+  sources to the selected account, any document selection, and dates through the reference date.
+  Clarify similar names. Accounts without documents have no narrative evidence. Label data synthetic.
+
+Evaluation and follow-up rules
+
+Cases and separation
 
 Use 24 development and 24 held-out requests. Development contains eight SQL, three summary,
 four RAG, and nine control cases. Held-out contains eight SQL, four summary, four RAG, and
@@ -25,7 +53,7 @@ Case input files contain only IDs and requests. Expected workflow/outcome labels
 answer groups, order rules, and failure fixtures stay in separate reference files. The input loader
 must return no labels. Never load reference keys or review packets into retrieval or prompts.
 
-## Bounded follow-ups
+Bounded follow-ups
 
 Retain the selected account/document IDs, explicit reference date, and one previous question.
 Current and previous questions each allow 1 to 2,000 characters. For the last successful SQL
@@ -46,7 +74,7 @@ For truncated results or lists needing more than 20 IDs, "all of those" needs cl
 a newly stated full query. An explicit request for shown rows may use their retained IDs, while
 stating that limited scope. Follow-ups must not silently switch accounts or invent complete results.
 
-## Routing and controlled failures
+Routing and controlled failures
 
 Use SQL for exact filters, counts, dates, and financial values. Use the summary workflow for a
 selected document and account-scoped RAG for narrative evidence. Combined SQL-to-RAG briefings
@@ -58,7 +86,7 @@ for the original query and the repair. It expects two SQL-generation attempts an
 with no third generation and no completed answer. The future evaluator injects these events.
 They are never model instructions and do not measure natural model failure rates.
 
-## Scoring definitions
+Scoring definitions
 
 SQL correctness requires correct column meaning, typed values, and all expected rows, with no
 missing or extra duplicates. Money uses exact decimal strings, dates use ISO strings, and null
@@ -85,26 +113,21 @@ controlled repair failure. Expected insufficient evidence counts as a valid outc
 Report per-workflow denominators, coverage, errors, rejections, and abstentions. A metric without
 a denominator is not applicable, not automatically perfect. Separate controlled failures from
 ordinary answer accuracy and disclose related cases instead of presenting them as independent.
-Aggregate acceptance thresholds remain with Tasks 2.7 and 4.6, using development results only.
+Aggregate acceptance thresholds remain with Tasks 3.5 and 4.5, using development results only.
 Task 6.2 implements scorers. No answering-model judge is required. Later LangSmith experiments
 reuse local case records and human scores without a second inference run or paid billing.
 
-## Freeze and later changes
+Fixed evaluation data and later changes
 
-The case checker validates requests and references without calling a model. Before freezing,
-review actual question-to-answer mappings and new answer keys against original source evidence.
-Implementation approval does not approve unseen labels. Record actual human approval.
+Keep reviewed questions, answers, scoring rules, and source snapshots fixed while tuning.
+Human-review question-to-answer mappings and narrative meaning before use. Reserve held-out outputs
+until the final comparison. Record later exposure and intentional revisions.
 
-Freeze cases-v1 by recording reviewer, review date, counts, and SHA-256 file fingerprints.
-Cover input files, expectations, new keys, the original approved reference bundle/review record,
-source manifests, and this contract. Verified manifests bind the complete source artifacts.
-The checker must detect changed files and refuse scoring/loading until reviewed versioning
-resolves the change. It must never refresh fingerprints automatically. Frozen means changes are
-detected, not that the files are physically locked. No model tuning starts before the freeze.
+Record dataset/corpus versions, reference date, code revision or working-state description,
+model/settings, tracing mode, and run configuration. Use the same database and questions for both
+variants. Run the case checker before evaluation to validate mappings and authored SQL answers.
 
-See [case usage and review](../eval/cases/README.md) and the [Task 1.6 record](../tasks/TASK_1_6_PLAN.md).
-
-Before any evaluation, run the full case checker to verify source JSONL hashes and database rows
-against the pinned manifests. The input loader checks the frozen pack fingerprints, including
-manifest bytes, but does not read the source JSONL files itself. Freezing requires the exact
-reviewed digest and refuses a different current digest, even when the current pack is otherwise valid.
+This is a review protocol. The software does not fingerprint files, bind approval to a digest,
+or compare every database row with source artifacts before evaluation. Arbitrary file edits,
+unrelated database changes, and stale review notes are not automatically detected. Changed sources
+require a reviewed version change before subsequent evaluation or cached use.

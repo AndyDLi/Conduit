@@ -1,8 +1,7 @@
-"""Check authored reference answers without changing sources or approving human review."""
+"""Check authored SQL answers and narrative citation links without approval machinery."""
 
 from datetime import date
 from decimal import Decimal
-import hashlib
 import json
 from pathlib import Path
 import sys
@@ -12,9 +11,32 @@ from psycopg.pq import TransactionStatus
 
 from conduit.corpus.generate import COLUMNS as CORPUS_COLUMNS, VERSIONS as CORPUS_VERSIONS
 from conduit.db.connection import connect
-from conduit.seed.artifacts import COLUMNS, encode, read_dataset
-from conduit.seed.generate import REFERENCE_DATE, TIMEZONE
-from conduit.seed.load import table_rows
+from conduit.seed.artifacts import encode, read_dataset
+from conduit.seed.generate import REFERENCE_DATE
+
+
+def load_sources(data_directory):
+    data = Path(data_directory)
+    relational, _ = read_dataset(data / 'relational')
+    corpus, _ = read_dataset(data / 'documents', columns=CORPUS_COLUMNS, versions=CORPUS_VERSIONS)
+    return dict(relational, **corpus)
+
+
+def load_references(reference_directory, include_heldout=False):
+    directory = Path(reference_directory)
+    sql_references = json.loads((directory / 'sql.json').read_text(encoding='utf-8'))
+    narrative = json.loads((directory / 'narrative.json').read_text(encoding='utf-8'))
+    if include_heldout:
+        extra = json.loads((directory / 'heldout.json').read_text(encoding='utf-8'))
+        templates = {r['reference_id']: r for r in sql_references}
+        sql_references += [dict(r, sql_file=templates[r['template_reference_id']]['sql_file']) for r in extra['sql']]
+        narrative += extra['narrative']
+    identities = [r['reference_id'] for r in sql_references + narrative]
+    if not identities or any(not isinstance(key, str) or not key.strip() for key in identities):
+        raise ValueError('Reference IDs must be nonempty strings.')
+    if len(identities) != len(set(identities)):
+        raise ValueError('Duplicate reference IDs.')
+    return sql_references, narrative
 
 
 def check_sql_reference(connection, reference, query):
@@ -71,68 +93,31 @@ def validate_narrative(references, records):
                 raise ValueError(f'{identity}: missing, wrong-account, out-of-scope, or future citation {citation}.')
 
 
-def check_references(connection, reference_directory, data_directory):
+def check_sql_references(connection, reference_directory, references):
     if connection.info.transaction_status != TransactionStatus.IDLE:
         raise RuntimeError('Reference checks require an idle connection.')
-    directory, data = Path(reference_directory), Path(data_directory)
-    names = ['sql.json', 'narrative.json', 'manifest.json']
-    names += sorted(p.relative_to(directory).as_posix() for p in (directory / 'sql').glob('*.sql'))
-    contents = {name: (directory / name).read_bytes() for name in names}
-    hashes = {name: hashlib.sha256(content).hexdigest() for name, content in contents.items()}
-    digest = hashlib.sha256(encode(hashes)).hexdigest()
-    sql_references = json.loads(contents['sql.json'])
-    narrative = json.loads(contents['narrative.json'])
-    identities = [r['reference_id'] for r in sql_references + narrative]
-    if not identities or any(not isinstance(key, str) or not key.strip() for key in identities):
-        raise ValueError('Reference IDs must be nonempty strings.')
-    if len(identities) != len(set(identities)):
-        raise ValueError('Duplicate reference IDs.')
-
-    relational, source_manifest = read_dataset(data / 'relational')
-    corpus, corpus_manifest = read_dataset(data / 'documents', columns=CORPUS_COLUMNS, versions=CORPUS_VERSIONS)
-    expected_manifest = dict(
-        CORPUS_VERSIONS,
-        reference_version='references-v1',
-        reference_date=REFERENCE_DATE.isoformat(),
-        timezone=TIMEZONE,
-        relational_dataset_id=hashlib.sha256(encode(source_manifest)).hexdigest(),
-        corpus_id=hashlib.sha256(encode(corpus_manifest)).hexdigest(),
-    )
-    if json.loads(contents['manifest.json']) != expected_manifest:
-        raise ValueError('Reference source identity, snapshot, or versions differ from the verified artifacts.')
-    records = dict(relational, **corpus)
-    validate_narrative(narrative, records)
-
-    # Use one stable database snapshot for both source comparisons and reference queries.
+    directory = Path(reference_directory)
+    allowed = {'sql/' + p.name for p in (directory / 'sql').glob('*.sql')}
     with connection.transaction():
         connection.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
         connection.execute("SET LOCAL statement_timeout = '2s'")
         connection.execute("SET LOCAL lock_timeout = '2s'")
-        for name, fields in dict(COLUMNS, **CORPUS_COLUMNS).items():
-            expected = sorted(tuple(row[field] for field in fields) for row in records[name])
-            if table_rows(connection, name, fields) != expected:
-                raise ValueError(f'Database source rows differ from artifacts for {name}.')
-        for reference in sql_references:
-            identity = reference['reference_id']
-            name = reference['sql_file']
-            if name not in contents or not name.startswith('sql/') or not name.endswith('.sql'):
-                raise ValueError(f'{identity}: SQL file is outside the authored reference set.')
-            params = reference['params']
-            if params.get('reference_date', REFERENCE_DATE.isoformat()) != REFERENCE_DATE.isoformat():
-                raise ValueError(f'{identity}: SQL reference date differs from the snapshot.')
-            check_sql_reference(connection, reference, contents[name].decode('utf-8'))
+        for reference in references:
+            if reference['sql_file'] not in allowed:
+                raise ValueError('SQL file is outside the authored reference set.')
+            if reference['params'].get('reference_date', REFERENCE_DATE.isoformat()) != REFERENCE_DATE.isoformat():
+                raise ValueError('SQL reference date differs from the snapshot.')
+            query = (directory / reference['sql_file']).read_text(encoding='utf-8')
+            check_sql_reference(connection, reference, query)
 
-    # Approval belongs to a person and applies only to the reviewed content digest.
-    review = json.loads((directory / 'review.json').read_text(encoding='utf-8'))
-    approved = (review['status'] == 'approved' and review['reference_digest'] == digest
-                and bool(review.get('reviewer')) and bool(review.get('reviewed_on')))
-    return {
-        'mechanical_checks': 'passed',
-        'sql_references': len(sql_references),
-        'narrative_references': len(narrative),
-        'reference_digest': digest,
-        'human_review': 'approved' if approved else 'pending',
-    }
+
+def check_references(connection, reference_directory, data_directory):
+    records = load_sources(data_directory)
+    sql_references, narrative = load_references(reference_directory)
+    validate_narrative(narrative, records)
+    check_sql_references(connection, reference_directory, sql_references)
+    return {'mechanical_checks': 'passed', 'sql_references': len(sql_references),
+            'narrative_references': len(narrative)}
 
 
 def main():
@@ -145,8 +130,7 @@ def main():
         print(f'Reference checks failed: {error}', file=sys.stderr)
         return 1
     except psycopg.Error as error:
-        print(f'Reference query failed (SQLSTATE {error.sqlstate or "unavailable"}). Checks did not pass.',
-              file=sys.stderr)
+        print(f'Reference query failed (SQLSTATE {error.sqlstate or "unavailable"}).', file=sys.stderr)
         return 1
     return 0
 

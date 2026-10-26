@@ -2,12 +2,11 @@
 
 from datetime import date
 from decimal import Decimal
-import hashlib
 
 from psycopg import sql
 from psycopg.pq import TransactionStatus
 
-from .artifacts import COLUMNS, encode, read_dataset
+from .artifacts import COLUMNS, read_dataset
 
 
 def table_rows(connection, name, columns):
@@ -30,10 +29,10 @@ def load_records(connection, records, manifest, *, columns=COLUMNS, parents=None
         raise RuntimeError('Loading requires an idle database connection.')
     expected = {name: sorted(tuple(row[field] for field in fields) for row in records[name])
                 for name, fields in columns.items()}
-    dataset_id = hashlib.sha256(encode(manifest)).hexdigest()
-
+    
+    # if an exception is raised, the transaction will be rolled back.
     with connection.transaction():
-        # Hold the tables stable while checking and loading the dataset.
+        # prevent race conditions by locking the tables while checking and loading the dataset.
         connection.execute("SET LOCAL lock_timeout = '5s'")
         connection.execute("SET LOCAL statement_timeout = '30s'")
         tables = list(dict.fromkeys([*(COLUMNS if parents is not None else {}), *columns]))
@@ -71,5 +70,4 @@ def load_records(connection, records, manifest, *, columns=COLUMNS, parents=None
         'status': status,
         'counts': manifest['counts'],
         'dataset_version': manifest['dataset_version'],
-        'dataset_id': dataset_id,
     }

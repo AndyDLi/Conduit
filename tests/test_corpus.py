@@ -1,6 +1,5 @@
 from collections import Counter
 from copy import deepcopy
-import hashlib
 from pathlib import Path
 import tempfile
 import unittest
@@ -14,7 +13,7 @@ from conduit.corpus.load import load_corpus
 from conduit.corpus.validate import validate_corpus
 from conduit.db.bootstrap import bootstrap
 from conduit.db.connection import connect
-from conduit.seed.artifacts import encode, read_dataset, write_dataset
+from conduit.seed.artifacts import read_dataset, write_dataset
 from conduit.seed.generate import generate
 from conduit.seed.load import load_dataset
 
@@ -95,7 +94,7 @@ class CorpusTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     validate_corpus(records, self.source)
 
-        for field, value in [('passage_number', 9), ('text', 'Invented ticket T999999'), ('text', 'x' * 4001)]:
+        for field, value in [('passage_number', 9), ('text', '   '), ('text', 'x' * 4001)]:
             with self.subTest(field=field, value=str(value)[:30]):
                 records = deepcopy(self.records)
                 records['document_passages'][0][field] = value
@@ -110,25 +109,25 @@ class CorpusTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'character limit'):
             validate_corpus(records, source)
 
-    def test_artifacts_preserve_bytes_and_check_upstream_identity(self):
+    def test_valid_stored_corpus_text_need_not_match_generator_template(self):
+        records = deepcopy(self.records)
+        records['document_passages'][0]['text'] = 'A reviewed account note with different wording.'
+        validate_corpus(records, self.source)
+
+    def test_artifacts_round_trip_and_safe_repeat(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / 'relational'
             target = Path(directory) / 'documents'
             write_dataset(source, self.source)
-            before = {p.name: p.read_bytes() for p in source.iterdir()}
-            _, manifest = read_dataset(source)
-            metadata = {'relational_dataset_id': hashlib.sha256(encode(manifest)).hexdigest()}
+            metadata = {}
             write_dataset(target, self.records, columns=COLUMNS, versions=VERSIONS, metadata=metadata)
-            files = {p.name: p.read_bytes() for p in target.iterdir()}
             write_dataset(target, self.records, columns=COLUMNS, versions=VERSIONS, metadata=metadata)
-            self.assertEqual(files, {p.name: p.read_bytes() for p in target.iterdir()})
-            self.assertEqual(before, {p.name: p.read_bytes() for p in source.iterdir()})
             self.assertEqual(read_dataset(target, columns=COLUMNS, versions=VERSIONS)[0], self.records)
             path = target / 'documents.jsonl'
             path.write_bytes(path.read_bytes() + b'{}\n')
-            with self.assertRaisesRegex(ValueError, 'hash'):
+            with self.assertRaisesRegex(ValueError, 'count'):
                 read_dataset(target, columns=COLUMNS, versions=VERSIONS)
-            with self.assertRaisesRegex(ValueError, 'different'):
+            with self.assertRaises(ValueError):
                 write_dataset(target, self.records, columns=COLUMNS, versions=VERSIONS, metadata=metadata)
 
 
@@ -150,8 +149,7 @@ class CorpusLoadingTests(unittest.TestCase):
         source = generate()
         self.records = generate_corpus(source)
         write_dataset(self.source_path, source)
-        _, manifest = read_dataset(self.source_path)
-        self.metadata = {'relational_dataset_id': hashlib.sha256(encode(manifest)).hexdigest()}
+        self.metadata = {}
         write_dataset(self.corpus_path, self.records, columns=COLUMNS, versions=VERSIONS, metadata=self.metadata)
         load_dataset(self.db, self.source_path)
 
@@ -169,7 +167,7 @@ class CorpusLoadingTests(unittest.TestCase):
         with self.db.transaction():
             self.assertEqual(self.db.execute('SELECT count(*) FROM document_passages').fetchone()[0], 2399)
 
-    def test_changed_parent_and_wrong_manifest_are_rejected(self):
+    def test_changed_parent_and_snapshot_are_rejected(self):
         with self.db.transaction():
             self.db.execute("UPDATE accounts SET name='Changed' WHERE account_id='A000001'")
         with self.assertRaisesRegex(RuntimeError, 'relational'):
@@ -177,8 +175,8 @@ class CorpusLoadingTests(unittest.TestCase):
         with self.db.transaction():
             self.assertEqual(self.db.execute('SELECT count(*) FROM documents').fetchone()[0], 0)
         other = self.source_path.parent / 'other'
-        write_dataset(other, generate(seed=43))
-        with self.assertRaisesRegex(ValueError, 'identity'):
+        write_dataset(other, generate(seed=43), seed=43)
+        with self.assertRaisesRegex(ValueError, 'snapshot'):
             load_corpus(self.db, self.corpus_path, other)
 
     def test_invalid_artifacts_are_rejected_and_connection_recovers(self):
@@ -190,21 +188,12 @@ class CorpusLoadingTests(unittest.TestCase):
             load_corpus(self.db, bad, self.source_path)
         with self.db.transaction():
             self.assertEqual(self.db.execute('SELECT count(*) FROM documents').fetchone()[0], 0)
-        with self.db.transaction():
-            self.db.execute("""
-                CREATE FUNCTION reject_passage() RETURNS trigger LANGUAGE plpgsql AS $$
-                BEGIN
-                    RAISE EXCEPTION 'Test passage rejection' USING ERRCODE = '23514';
-                END $$
-            """)
-            self.db.execute("""
-                CREATE TRIGGER reject_passage BEFORE INSERT ON document_passages
-                FOR EACH ROW EXECUTE FUNCTION reject_passage()
-            """)
+        invalid = deepcopy(self.records)
+        invalid['documents'][1]['document_type'] = 'unsupported'
+        invalid_path = self.corpus_path.parent / 'invalid_type'
+        write_dataset(invalid_path, invalid, columns=COLUMNS, versions=VERSIONS)
         with self.assertRaises(psycopg.errors.CheckViolation):
-            load_corpus(self.db, self.corpus_path, self.source_path)
+            load_corpus(self.db, invalid_path, self.source_path)
         with self.db.transaction():
             self.assertEqual(self.db.execute('SELECT count(*) FROM documents').fetchone()[0], 0)
-            self.assertEqual(self.db.execute('SELECT count(*) FROM document_passages').fetchone()[0], 0)
-            self.db.execute('DROP TRIGGER reject_passage ON document_passages')
         self.assertEqual(load_corpus(self.db, self.corpus_path, self.source_path)['status'], 'loaded')
