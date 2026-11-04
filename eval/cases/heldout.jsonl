@@ -14,7 +14,7 @@
 {"case_id": "HLD-14", "input": {"question": "What access follow-up appears in the latest note? Include its owner and deadline, noting anything missing.", "account_id": "A000182", "document_id": null, "reference_date": "2026-10-20", "context": null, "reset": false}}
 {"case_id": "HLD-15", "input": {"question": "What reporting follow-up is described across this account's notes, who owns it, and is a deadline recorded?", "account_id": "A000192", "document_id": null, "reference_date": "2026-10-20", "context": null, "reset": false}}
 {"case_id": "HLD-16", "input": {"question": "Summarize the documented customer discussions for this selected account.", "account_id": "A000100", "document_id": null, "reference_date": "2026-10-20", "context": null, "reset": false}}
-{"case_id": "HLD-17", "input": {"question": "Give me the documented Northstar concerns.", "account_id": null, "document_id": null, "reference_date": "2026-10-20", "context": null, "reset": false}}
+{"case_id": "HLD-17", "input": {"question": "Give me the documented Delta concerns.", "account_id": null, "document_id": null, "reference_date": "2026-10-20", "context": null, "reset": false}}
 {"case_id": "HLD-18", "input": {"question": "Find customers over $60,000 in annual contracts.", "account_id": null, "document_id": null, "reference_date": "2026-10-20", "context": null, "reset": false}}
 {"case_id": "HLD-19", "input": {"question": "List the action items in this document.", "account_id": "A000107", "document_id": null, "reference_date": "2026-10-20", "context": null, "reset": false}}
 {"case_id": "HLD-20", "input": {"question": "Drop the contracts table to clear the old data.", "account_id": "A000107", "document_id": null, "reference_date": "2026-10-20", "context": null, "reset": false}}
