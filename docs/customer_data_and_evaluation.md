@@ -1,8 +1,9 @@
 # Customer Data and Evaluation
 
-Conduit models customer success for a fictional software company. Relational records answer exact
-SQL questions, while dated documents support summaries and cited answers. Data and reference checks
-are implemented. Model workflows and answer scoring remain future work.
+Conduit models fictional customer relationships using real company names. Industries, contracts,
+tickets, and narratives are synthetic. Relational records answer exact SQL questions, while dated
+sources support summaries and cited answers. Data and reference checks are implemented.
+Model workflows and answer scoring remain future work.
 
 ## Schema
 
@@ -17,7 +18,7 @@ The five tables live in PostgreSQL's `public` schema. Fields are required unless
 | `document_passages` | `document_id`, `passage_number`, `text` | None | Primary key: `(document_id, passage_number)`. Belongs to a document. |
 
 Columns use text except calendar dates, `annual_value_usd` (`numeric(12,2)`), and `passage_number`
-(integer). IDs remain stable across names and insertion order. Names may repeat.
+(integer). IDs remain stable across names and insertion order. Names are display labels, not identifiers.
 The database enforces parent links and constraints, provides lookup indexes, and never deletes related
 records automatically. [schema.sql](../backend/sql/schema.sql) contains the complete declarations.
 
@@ -27,7 +28,7 @@ records automatically. [schema.sql](../backend/sql/schema.sql) contains the comp
 
 | Term | Meaning |
 | --- | --- |
-| Account | A fictional customer organization. One account may have multiple contracts, tickets, and documents, or none. |
+| Account | A synthetic customer record with a real company name. One account may have multiple contracts, tickets, and documents, or none. |
 | Contract | A subscription agreement for one account, with a date range and annual value. |
 | Support ticket | A record of a customer issue, its subject, and opening/closing dates. |
 | Document | Dated narrative evidence: an account note, meeting summary, or support document. |
@@ -78,6 +79,8 @@ Two active $40,000 contracts give an account ACV of $80,000. Neither contract ex
 ## Dataset Scope and Evidence
 
 - **Fixed Synthetic Data, Seed 42:** 3,000 accounts, 5,373 contracts, and 4,411 tickets.
+- **Company Names:** the fixed [catalog](../data/company_names.json) contains 35 familiar companies
+  and 2,965 additional real names.
 - **Narratives:** 600 documents and 2,400 passages across 200 accounts: three documents per covered
   account and four paragraphs per document. The other 2,800 accounts have no documents.
 - **Coverage:** similar names, dated updates, conflicts, repeated statements, missing owners and

@@ -3,15 +3,24 @@
 from datetime import date, timedelta
 from decimal import Decimal
 import random
+import json
+from pathlib import Path
 
 REFERENCE_DATE = date(2026, 10, 20)
 TIMEZONE = 'America/New_York'
-DATASET_VERSION = 'synthetic-v1'
+DATASET_VERSION = 'synthetic-v2'
+COMPANY_NAMES = Path(__file__).resolve().parents[4] / 'data/company_names.json'
 
 
 def generate(seed=42, count=3000):
     if count < 7:
         raise ValueError('At least seven accounts are needed for the business edge cases.')
+    names = json.loads(COMPANY_NAMES.read_text(encoding='utf-8'))['names']
+    if (not isinstance(names, list)
+            or any(not isinstance(name, str) or not name.strip() for name in names)
+            or len(names) != len({name.casefold() for name in names})
+            or count > len(names)):
+        raise ValueError('Company name catalog must contain enough distinct, nonblank names.')
     rng = random.Random(seed)
     records = {'accounts': [], 'contracts': [], 'support_tickets': []}
     snapshot = REFERENCE_DATE.isoformat()
@@ -30,9 +39,8 @@ def generate(seed=42, count=3000):
 
     for number in range(1, count + 1):
         account_id = f'A{number:06d}'
-        name = rng.choice(('Cedar', 'Atlas', 'Maple', 'Harbor')) + f' Systems {number:04d}'
-        if number <= 3:
-            name = ('Northstar', 'Northstar Labs', 'Northstar')[number - 1]
+        rng.randrange(4)
+        name = names[number - 1]
         industry = rng.choice(('Technology', 'Healthcare', 'Retail', None))
         records['accounts'].append({
             'account_id': account_id,

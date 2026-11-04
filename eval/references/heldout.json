@@ -260,7 +260,7 @@
       "conflict": false,
       "facts": [
         {
-          "claim": "Cedar Systems 0107 is in Technology. Export ticket T000107-2 was open on 2026-08-21.",
+          "claim": "Delta Electronics is in Technology. Export ticket T000107-2 was open on 2026-08-21.",
           "citations": [
             "D000107-N:p1"
           ]
@@ -310,7 +310,7 @@
       "conflict": false,
       "facts": [
         {
-          "claim": "Atlas Systems 0113 is in Technology. Login ticket T000113-1 was open on 2026-10-06.",
+          "claim": "Samsung is in Technology. Login ticket T000113-1 was open on 2026-10-06.",
           "citations": [
             "D000113-M:p1"
           ]
@@ -360,7 +360,7 @@
       "conflict": false,
       "facts": [
         {
-          "claim": "Harbor Systems 0127 has no recorded industry or matching ticket by 2026-10-17.",
+          "claim": "Delta Air Lines has no recorded industry or matching ticket by 2026-10-17.",
           "citations": [
             "D000127-S:p1"
           ]
@@ -410,7 +410,7 @@
       "conflict": false,
       "facts": [
         {
-          "claim": "Harbor Systems 0135 has no recorded industry or matching ticket by 2026-08-21.",
+          "claim": "Adobe has no recorded industry or matching ticket by 2026-08-21.",
           "citations": [
             "D000135-N:p1"
           ]

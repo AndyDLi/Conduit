@@ -10,7 +10,7 @@
     "conflict": false,
     "facts": [
       {
-        "claim": "The account is Northstar A000001, and its industry is not recorded.",
+        "claim": "The account is Microsoft A000001, and its industry is not recorded.",
         "citations": [
           "D000001-N:p1"
         ]
@@ -66,7 +66,7 @@
     "conflict": false,
     "facts": [
       {
-        "claim": "Northstar Labs A000002 is in Technology and had no matching ticket by 2026-10-06.",
+        "claim": "Apple A000002 is in Technology and had no matching ticket by 2026-10-06.",
         "citations": [
           "D000002-M:p1"
         ]
@@ -115,7 +115,7 @@
     "conflict": false,
     "facts": [
       {
-        "claim": "Northstar A000003 is in Healthcare. Its onboarding ticket T000003-1 was open on 2026-08-21.",
+        "claim": "Google A000003 is in Healthcare. Its onboarding ticket T000003-1 was open on 2026-08-21.",
         "citations": [
           "D000003-N:p1"
         ]
@@ -148,7 +148,7 @@
     "forbidden_claims": [
       "The reporting checklist has a known calendar due date."
     ],
-    "expectation": "Preserve the missing due date and distinguish A000003 from the other Northstar account."
+    "expectation": "Preserve the missing due date and distinguish A000003 from the Microsoft account (A000001)."
   },
   {
     "reference_id": "NAR-R04",

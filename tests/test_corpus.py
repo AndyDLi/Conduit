@@ -156,7 +156,7 @@ class CorpusLoadingTests(unittest.TestCase):
     def test_load_repeat_full_passage_order_and_partial_refusal(self):
         result = load_corpus(self.db, self.corpus_path, self.source_path)
         self.assertEqual(result['status'], 'loaded')
-        self.assertEqual(result['corpus_version'], 'corpus-v1')
+        self.assertEqual(result['corpus_version'], 'corpus-v2')
         self.assertEqual(result['counts'], {'documents': 600, 'document_passages': 2400})
         self.assertEqual(load_corpus(self.db, self.corpus_path, self.source_path)['status'], 'unchanged')
         with self.db.transaction():

@@ -10,7 +10,7 @@ COLUMNS = {
     'documents': ('document_id', 'account_id', 'title', 'document_type', 'source_date'),
     'document_passages': ('document_id', 'passage_number', 'text'),
 }
-VERSIONS = dict(RELATIONAL_VERSIONS, corpus_version='corpus-v1')
+VERSIONS = dict(RELATIONAL_VERSIONS, corpus_version='corpus-v2')
 MAX_CHARACTERS = 4000
 KINDS = [('N', 'account_note', 60), ('M', 'meeting_summary', 14), ('S', 'support_document', 3)]
 

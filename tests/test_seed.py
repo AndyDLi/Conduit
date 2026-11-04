@@ -2,8 +2,10 @@ from datetime import date
 from decimal import Decimal
 from pathlib import Path
 import tempfile
+import json
 import unittest
 from uuid import uuid4
+from unittest.mock import patch
 
 import psycopg
 from psycopg import sql
@@ -19,6 +21,8 @@ class GenerationTests(unittest.TestCase):
     def test_reproducible_records_and_stable_ids(self):
         records = generate()
         self.assertEqual(len(records['accounts']), 3000)
+        names = [row['name'] for row in records['accounts']]
+        self.assertEqual(len({name.casefold() for name in names}), 3000)
         self.assertEqual(records, generate())
         other = generate(seed=43)
         self.assertNotEqual(records, other)
@@ -45,7 +49,7 @@ class GenerationTests(unittest.TestCase):
         records = generate()
         self.assertEqual(
             [row['name'] for row in records['accounts'][:3]],
-            ['Northstar', 'Northstar Labs', 'Northstar'],
+            ['Microsoft', 'Apple', 'Google'],
         )
         self.assertIsNone(records['accounts'][0]['industry'])
         contracts = records['contracts']
@@ -69,13 +73,23 @@ class GenerationTests(unittest.TestCase):
             write_dataset(target, records)
             loaded, manifest = read_dataset(target)
             self.assertEqual(loaded, records)
-            self.assertEqual(manifest['dataset_version'], 'synthetic-v1')
+            self.assertEqual(manifest['dataset_version'], 'synthetic-v2')
             path = target / 'accounts.jsonl'
             path.write_bytes(path.read_bytes() + b'{}\n')
             with self.assertRaisesRegex(ValueError, 'count'):
                 read_dataset(target)
             with self.assertRaises(ValueError):
                 write_dataset(target, records)
+
+    def test_catalog_rejects_invalid_or_insufficient_names(self):
+        valid = ['Microsoft', 'Apple', 'Google', 'NVIDIA', 'Samsung', 'Costco', 'Nike']
+        for names in (valid[:-1], valid[:-1] + [' '], valid[:-1] + ['microsoft']):
+            with self.subTest(names=names), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / 'names.json'
+                path.write_text(json.dumps({'names': names}))
+                with patch('conduit.seed.generate.COMPANY_NAMES', path, create=True):
+                    with self.assertRaisesRegex(ValueError, 'catalog'):
+                        generate(count=7)
 
 
 class LoadingTests(unittest.TestCase):
