@@ -14,3 +14,9 @@
 
 # Python Files
 __pycache__/
+
+# Local task plans and execution evidence
+tasks/
+
+# Local Model Run Records
+data/runs/

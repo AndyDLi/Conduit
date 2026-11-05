@@ -20,7 +20,7 @@ Smoke measurements and verification evidence remain in local, ignored task recor
 | Smoke output ceiling | 128 tokens |
 | Request overrides | temperature=0, seed=42, stream=false, keep_alive=2m |
 | Model sampler defaults | top_p=0.8, top_k=20, repeat_penalty=1, model-defined stop tokens |
-| Client limits | Three-second connection timeout, 120-second total timeout |
+| Client limits | HTTPX connect=3 seconds and read=120 seconds, not a whole-request deadline |
 | Concurrency | One generation at a time, existing OLLAMA_NUM_PARALLEL=1 |
 | Observed execution | 100% CPU, no GPU offload |
 
@@ -151,21 +151,75 @@ LANGSMITH_PROJECT=conduit-development. Do not combine destination styles.
 Use LANGSMITH_ENDPOINT for a non-default region and LANGSMITH_WORKSPACE_ID when the key requires it.
 
 The call uses native tracing_context and LangChain's model span. It adds no duplicate decorated model
-attempt. Tracing is off unless LANGSMITH_TRACING=true is explicit, even if a parent tracing context is on.
+attempt. A recorded call supplies its attempt UUID as the native span ID and request ID as metadata.
+Tracing is off unless LANGSMITH_TRACING=true is explicit, even if a parent tracing context is on.
 A requested trace without a key produces a warning and continues locally. Model credentials and runtime
 configuration are not included in prompts. Tracing uploads the synthetic prompt, answer, and metadata.
 
 The CLI requests a native trace flush with timeout=3 before exit. This is not a hard shutdown deadline
 for all synchronous SDK work. Known SDK delivery errors produce a warning without replacing the local
-result or repeating inference. Task 2.3 owns full outage/quota checks and timing reconciliation.
+result or repeating inference. Controlled connection and HTTP 429 submission failures preserve both
+local results and local records without repeating inference.
 Keep hosted tracing optional and do not enable paid billing. Setting LANGSMITH_TRACING=false disables it.
 
 [Native tracing setup](https://docs.langchain.com/langsmith/trace-with-langchain) and
 [API-key setup](https://docs.langchain.com/langsmith/create-account-api-key) describe the hosted configuration.
 
+## Local Run Records
+
+The same smoke command now prints the native AIMessage on stdout and the saved record path on stderr.
+It saves one JSON file per request under data/runs/ in the repository. That directory stays ignored.
+No LangSmith account or network connection is needed to read a saved record.
+
+The small [record helper](../backend/src/conduit/run_record.py) owns request identity, final outcome,
+elapsed request time, and file saving. The [model call](../backend/src/conduit/model.py) records each
+actual invocation. Other callers can create RunRecord(workflow), pass record=record to call_model,
+then call finish(error) and save(directory) at their own request boundary.
+An open record supports serial attempts. Finish preserves its first outcome/time, and a finished
+record refuses further attempts. Saving requires a finished record and never overwrites a file.
+
+Each request has its own request_id. Its attempts list holds each attempt_id, exact bounded prompt,
+actual generation settings, returned text/completion metadata, usage_metadata, raw runtime counts
+and durations, model_seconds, and a safe exception type when the invocation fails.
+Input rejection has zero attempts. A transport failure has an attempt with unknown usage.
+A returned but rejected completion retains its text and usage, while the request outcome is failure.
+The native model span may show successful completion even when later application validation rejects it.
+
+Usage comes from the same Ollama response. prompt_eval_count maps to input_tokens and eval_count
+maps to output_tokens. Count the attempt once, not once for each metadata representation or hosted
+parent span. If either native count is missing, LangChain leaves usage_metadata null. The local
+record preserves each available native count independently. Null means unknown, never zero.
+Conflicting counts are retained for diagnosis rather than silently replaced or summed.
+
+| Timing field | Meaning |
+| --- | --- |
+| request_seconds | Monotonic elapsed time from before validation through accepted response or failure |
+| model_seconds | Monotonic elapsed time around model.invoke, including SDK/transport and inline tracing |
+| response_metadata duration fields | Native Ollama nanoseconds, marked by runtime_duration_unit |
+| started_at | UTC correlation timestamp, not the elapsed-time clock |
+
+Model construction, imports, process startup, stdout rendering, record saving, and final trace flushing
+are outside request_seconds. Runtime durations and hosted span timing have different boundaries.
+Keep them distinct. The historical curl/process observations are not application request latency.
+A runtime duration exceeding wall time remains a reported discrepancy, not a value to correct.
+
+The tracing field records disabled, missing_key, or requested. Requested means delivery is unverified,
+not that LangSmith accepted the span. With hosted access, find the native span using attempt_id and
+inspect its prompt, answer/error, token counts, and start/end time. The current Python read API is
+await client.runs.retrieve(attempt_id, project_id=..., selects=[...]). In an agent-based workspace, the
+agent environment supplies the tracing-project ID. Readback is an operator check, not an application
+health check or a reason to run inference again.
+
+Records omit credentials, environment dumps, client objects, arbitrary metadata, provider error bodies,
+and tracebacks. The prompt/response remain synthetic application content. A save failure is reported
+and returns a nonzero CLI status without discarding a completed answer or retrying inference.
+Future evaluation adds actual case/data/configuration context. Embedding/indexing and evaluator work
+must stay separate from generation attempts.
+
 ## Boundaries
 
-The direct LangChain call and optional native tracing are implemented. LangGraph, embeddings, and benchmarks remain later tasks.
+The direct LangChain call, local records, and optional native tracing are implemented.
+LangGraph, embeddings, and benchmarks remain later tasks.
 The smoke output ceiling does not define the later summary budget. Workflow code must reject unsupported
 input sizes rather than silently truncating evidence. Keep the model provisional until development
 summary and SQL checks establish its suitability.

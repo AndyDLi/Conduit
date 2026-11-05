@@ -1,0 +1,63 @@
+"""Keep local evidence for a request without depending on hosted tracing."""
+
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+from time import perf_counter
+from uuid import uuid4
+
+SETTINGS_FIELDS = (
+    'model', 'num_ctx', 'num_predict', 'temperature', 'seed', 'top_p', 'top_k',
+    'repeat_penalty', 'keep_alive', 'disable_streaming', 'cache',
+)
+
+
+class RunRecord:
+    def __init__(self, workflow: str):
+        self._started = perf_counter()
+        self.data = {
+            'request_id': str(uuid4()),
+            'workflow': workflow,
+            'started_at': datetime.now(timezone.utc).isoformat(),
+            'request_seconds': None,
+            'outcome': None,
+            'error': None,
+            'tracing': 'disabled',
+            'runtime_duration_unit': 'nanoseconds',
+            'attempts': [],
+        }
+
+    def start_attempt(self, prompt: str, settings: dict) -> dict:
+        if self.data['outcome'] is not None:
+            raise RuntimeError('Cannot reuse a finished request record.')
+        
+        # a request can have multiple attempts but another cannot be started after the request is finished
+        attempt = {
+            'attempt_id': str(uuid4()),
+            'prompt': prompt,
+            'settings': {key: settings[key] for key in SETTINGS_FIELDS if key in settings},
+            'response_text': None,
+            'response_metadata': None,
+            'usage_metadata': None,
+            'model_seconds': None,
+            'error': None,
+        }
+        self.data['attempts'].append(attempt)
+        return attempt
+
+    def finish(self, error: BaseException | None = None):
+        if self.data['outcome'] is None:
+            self.data['request_seconds'] = perf_counter() - self._started
+            self.data['outcome'] = 'success' if error is None else 'failure'
+            self.data['error'] = type(error).__name__ if error is not None else None
+
+    def save(self, directory: Path) -> Path:
+        if self.data['outcome'] is None:
+            raise RuntimeError('Only a finished request record can be saved.')
+        directory = Path(directory)
+        directory.mkdir(parents=True, exist_ok=True)
+        target = directory / (self.data['request_id'] + '.json')
+        with target.open('x', encoding='utf-8', newline='\n') as output:
+            json.dump(self.data, output, ensure_ascii=False, indent=2)
+            output.write('\n')
+        return target
