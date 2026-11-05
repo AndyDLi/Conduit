@@ -1,2 +1,7 @@
 psycopg==3.3.6
 typing_extensions==4.16.0
+langchain-ollama==1.1.0
+langchain-core==1.7.6
+ollama==0.6.3
+httpx==0.28.1
+langsmith==0.14.17
