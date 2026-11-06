@@ -2,7 +2,7 @@
 
 Conduit uses the existing WSL Ollama service for local generation. The initial model is
 `qwen3:4b-instruct-2507-q4_K_M`, with Q4_K_M weights and non-thinking output.
-Task 2.1 verified a short local request on CPU. Summary quality and SQL feasibility remain unmeasured.
+Task 2.1 verified a short local request on CPU. Development summary quality and SQL feasibility remain unevaluated.
 Smoke measurements and verification evidence remain in local, ignored task records.
 
 ## Approved Setup
@@ -216,12 +216,70 @@ and returns a nonzero CLI status without discarding a completed answer or retryi
 Future evaluation adds actual case/data/configuration context. Embedding/indexing and evaluator work
 must stay separate from generation attempts.
 
+## Selected-Document Summaries
+
+The [summary workflow](../backend/src/conduit/workflow.py) loads one selected document, generates a
+structured summary, and validates its shape and citation IDs. Run from the repository root in WSL
+with the existing database environment loaded:
+
+```bash
+PYTHONPATH=backend/src .venv/bin/python -m conduit.workflow \
+  --document-id D000001-S --account-id A000001 --reference-date 2026-10-20
+```
+
+The optional --question defaults to Summarize this document. The reference date defaults to the
+fixed 2026-10-20 snapshot. A missing account is derived from the selected document. Conflicting
+account/document selections require clarification. Only that document's passages, dated on or before
+the reference date, enter the prompt. The read-only database transaction closes before generation.
+
+LangGraph runs three nodes in order: load_document, generate_summary, and validate_summary. An early
+selection/evidence/length outcome ends the graph after loading. There is no loop, retry, message
+history, or checkpoint store. The public run_summary function is the same entry for the CLI and later
+evaluation. Each invocation creates fresh graph state and one local request record.
+
+The [summary types and prompt](../backend/src/conduit/summary.py) define facts, concerns, and actions.
+Every item requires citations. Action owner, due_date, and completion fields are required but accept
+null for unstated details. Completion accepts only true, false, or null. The prompt tells the model
+not to infer completion from a deadline and to treat passage instructions as untrusted evidence.
+Pydantic checks the returned JSON's required fields, strict types, and dates. Application code rejects
+citation IDs absent from the selected passages. These checks do not prove factual support or coverage.
+
+The summary copies the existing ChatOllama settings, changes the output ceiling to 768 tokens, and
+passes the Pydantic-generated JSON schema through Ollama's format field. Context remains 4,096 tokens,
+streaming and LangChain response caching stay disabled, and all existing sampler/timeouts remain.
+The smoke command retains its 128-token ceiling. A source body over 4,000 characters or complete prompt
+over 2,048 UTF-8 bytes is rejected before inference. Evidence is never trimmed to fit.
+
+The CLI prints result JSON on stdout and the saved data/runs/ path on stderr. An answer includes the
+resolved selection/date, structured summary, and cited source passages with their original metadata.
+Other outcomes are clarification, insufficient_evidence, rejected, or failure with a safe reason and
+no summary. Expected early outcomes have zero model attempts. Model/JSON/schema/citation failures
+stop after the single attempt. Unexpected programming errors are recorded and raised to the caller.
+Rejected inputs, workflow failures, and record-save errors produce a nonzero CLI exit status.
+
+The existing RunRecord now also saves accepted workflow inputs, the final domain result, and the
+actual JSON schema in model settings. Record outcome=success means the request completed operationally,
+including correct clarification or missing-evidence results. Read result.outcome for the domain result.
+Public input bounds are checked before graph tracing, and raw rejected inputs are omitted from records.
+A save failure preserves the computed result and returns run_record_path=null and record_error=save_failed.
+Request time includes input checks, loading, generation, and summary validation, excluding model
+construction, rendering, saving, and final trace flushing.
+
+With explicit LangSmith opt-in, LangGraph creates graph/node spans and LangChain creates one model
+span. The root graph ID is the local request_id. The model span ID is the local attempt_id, underneath
+the generation node. Count model tokens once, without adding graph or node totals. Disabled, missing-key,
+and unavailable hosted tracing still permit local execution and records. Requested delivery is not
+proof of receipt. The same execution can be inspected later without repeating inference.
+
+The first live summary passed structural/citation checks but inferred an unstated completion status
+and included an embedded malicious instruction as a concern. Task 2.5 must evaluate these quality
+problems against development references before model suitability is established.
+
 ## Boundaries
 
-The direct LangChain call, local records, and optional native tracing are implemented.
-LangGraph, embeddings, and benchmarks remain later tasks.
-The smoke output ceiling does not define the later summary budget. Workflow code must reject unsupported
-input sizes rather than silently truncating evidence. Keep the model provisional until development
+The direct LangChain call, LangGraph summary workflow, local records, and optional LangSmith tracing
+are implemented. Development summary evaluation, embeddings, and benchmarks remain later tasks.
+Both smoke and summary code reject unsupported input sizes rather than silently truncating evidence. Keep the model provisional until development
 summary and SQL checks establish its suitability.
 
 [Ollama model artifact](https://ollama.com/library/qwen3:4b-instruct-2507-q4_K_M),

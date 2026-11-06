@@ -5,3 +5,5 @@ langchain-core==1.7.6
 ollama==0.6.3
 httpx==0.28.1
 langsmith==0.14.17
+langgraph==1.2.20
+pydantic==2.14.2

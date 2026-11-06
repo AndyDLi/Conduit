@@ -8,7 +8,7 @@ from uuid import uuid4
 
 SETTINGS_FIELDS = (
     'model', 'num_ctx', 'num_predict', 'temperature', 'seed', 'top_p', 'top_k',
-    'repeat_penalty', 'keep_alive', 'disable_streaming', 'cache',
+    'repeat_penalty', 'keep_alive', 'disable_streaming', 'cache', 'format',
 )
 
 
