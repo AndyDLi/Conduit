@@ -38,36 +38,16 @@ class ObservedConnection(psycopg.Connection):
 
 class WorkflowFixture(unittest.TestCase):
     def setUp(self):
-        admin = connect()
-        admin.autocommit = True
-        self.addCleanup(admin.close)
-        self.database = 'conduit_test_' + uuid4().hex
-        admin.execute(sql.SQL('CREATE DATABASE {}').format(sql.Identifier(self.database)))
-        self.addCleanup(admin.execute, sql.SQL('DROP DATABASE {}').format(sql.Identifier(self.database)))
-        self.db = psycopg.connect(dbname=self.database, connect_timeout=5)
-        self.addCleanup(self.db.close)
-        bootstrap(self.db)
-        with self.db.transaction():
-            self.db.execute("INSERT INTO accounts VALUES ('A1', 'First', NULL), ('A2', 'Other', NULL)")
-            self.db.execute("""INSERT INTO documents VALUES
-                ('D1', 'A1', 'Selected note', 'account_note', '2026-08-21'),
-                ('D2', 'A2', 'Other account', 'account_note', '2026-08-20'),
-                ('D3', 'A1', 'Future note', 'account_note', '2026-10-21'),
-                ('D4', 'A1', 'Other note', 'account_note', '2026-08-20'),
-                ('D5', 'A1', 'Empty note', 'account_note', '2026-08-20')""")
-            self.db.execute("""INSERT INTO document_passages VALUES
-                ('D1', 2, 'The schedule is uncertain. Due date not recorded.'),
-                ('D1', 1, 'A stated fact. Action: send checklist. Owner not recorded.'),
-                ('D2', 1, 'OTHER_ACCOUNT_TEXT'), ('D3', 1, 'FUTURE_TEXT'), ('D4', 1, 'OTHER_DOCUMENT_TEXT')""")
         self.connections = []
-        self.addCleanup(patch.stopall)
-        patch('conduit.workflow.connect', side_effect=self.open_connection).start()
-        patch.dict(os.environ, LANGSMITH_TRACING='false', LANGSMITH_API_KEY='').start()
-        patch('socket.socket.connect', side_effect=AssertionError('Unexpected HTTP network access.')).start()
+        self.enterContext(patch('conduit.workflow.connect', side_effect=AssertionError('Unexpected database access.')))
+        self.enterContext(patch.dict(os.environ, LANGSMITH_TRACING='false', LANGSMITH_API_KEY=''))
+        self.enterContext(
+            patch('socket.socket.connect', side_effect=AssertionError('Unexpected HTTP network access.'))
+        )
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.directory = Path(directory.name)
-        patch.object(workflow, 'RUN_DIRECTORY', self.directory, create=True).start()
+        self.enterContext(patch.object(workflow, 'RUN_DIRECTORY', self.directory, create=True))
         self.state = {'question': 'Summarize this document.', 'document_id': 'D1',
                       'account_id': 'A1', 'reference_date': '2026-10-20'}
         self.answer = {
@@ -91,19 +71,15 @@ class WorkflowFixture(unittest.TestCase):
             self.addCleanup(native.close)
             return native
 
-        patch('langchain_ollama.chat_models.Client', side_effect=client).start()
+        self.enterContext(patch('langchain_ollama.chat_models.Client', side_effect=client))
         self.model = create_model()
         self.trace_client = TraceClient(api_url='http://127.0.0.1:1', api_key='test-key',
                                         auto_batch_tracing=False, info={'version': 'test'})
         self.addCleanup(self.trace_client.close)
-        patch('langsmith.run_trees.get_cached_client', return_value=self.trace_client).start()
+        self.enterContext(patch('langsmith.run_trees.get_cached_client', return_value=self.trace_client))
 
-    def open_connection(self):
-        connection = ObservedConnection.connect(dbname=self.database, connect_timeout=5)
-        connection.observations = []
-        self.connections.append(connection)
-        self.addCleanup(connection.close)
-        return connection
+    def run_request(self, **changes):
+        return workflow.run_summary(**dict(self.state, model=self.model, **changes))
 
     def completion(self, text, reason='stop'):
         return httpx.Response(200, json={
@@ -112,7 +88,41 @@ class WorkflowFixture(unittest.TestCase):
         })
 
 
-class DocumentLoaderTests(WorkflowFixture):
+class DatabaseWorkflowFixture(WorkflowFixture):
+    def setUp(self):
+        super().setUp()
+        admin = connect()
+        admin.autocommit = True
+        self.addCleanup(admin.close)
+        self.database = 'conduit_test_' + uuid4().hex
+        admin.execute(sql.SQL('CREATE DATABASE {}').format(sql.Identifier(self.database)))
+        self.addCleanup(admin.execute, sql.SQL('DROP DATABASE {}').format(sql.Identifier(self.database)))
+        self.db = psycopg.connect(dbname=self.database, connect_timeout=5)
+        self.addCleanup(self.db.close)
+        bootstrap(self.db)
+        with self.db.transaction():
+            self.db.execute("INSERT INTO accounts VALUES ('A1', 'First', NULL), ('A2', 'Other', NULL)")
+            self.db.execute("""INSERT INTO documents VALUES
+                ('D1', 'A1', 'Selected note', 'account_note', '2026-08-21'),
+                ('D2', 'A2', 'Other account', 'account_note', '2026-08-20'),
+                ('D3', 'A1', 'Future note', 'account_note', '2026-10-21'),
+                ('D4', 'A1', 'Other note', 'account_note', '2026-08-20'),
+                ('D5', 'A1', 'Empty note', 'account_note', '2026-08-20')""")
+            self.db.execute("""INSERT INTO document_passages VALUES
+                ('D1', 2, 'The schedule is uncertain. Due date not recorded.'),
+                ('D1', 1, 'A stated fact. Action: send checklist. Owner not recorded.'),
+                ('D2', 1, 'OTHER_ACCOUNT_TEXT'), ('D3', 1, 'FUTURE_TEXT'), ('D4', 1, 'OTHER_DOCUMENT_TEXT')""")
+        self.enterContext(patch('conduit.workflow.connect', side_effect=self.open_connection))
+
+    def open_connection(self):
+        connection = ObservedConnection.connect(dbname=self.database, connect_timeout=5)
+        connection.observations = []
+        self.connections.append(connection)
+        self.addCleanup(connection.close)
+        return connection
+
+
+class DocumentLoaderTests(DatabaseWorkflowFixture):
     def test_loads_only_selected_document_in_passage_order_and_derives_account(self):
         loaded = workflow.load_document(dict(self.state, account_id=None))
         self.assertEqual(loaded['account_id'], 'A1')
@@ -143,12 +153,6 @@ class DocumentLoaderTests(WorkflowFixture):
                 self.assertEqual(loaded['result']['outcome'], 'insufficient_evidence')
                 self.assertNotIn('passages', loaded)
 
-    def test_missing_selection_never_connects_to_database(self):
-        with patch('conduit.workflow.connect', side_effect=AssertionError('Database must not be queried.')):
-            for document in [None, '   ']:
-                loaded = workflow.load_document(dict(self.state, document_id=document))
-                self.assertEqual(loaded['result']['outcome'], 'clarification')
-
     def test_source_length_includes_separators_and_never_truncates_multibyte_text(self):
         for text, other, rejected in [('x' * 3997, 'y', False), ('x' * 3998, 'y', True),
                                       ('é' * 2000, 'y', False)]:
@@ -164,13 +168,8 @@ class DocumentLoaderTests(WorkflowFixture):
             else:
                 self.assertEqual(loaded['passages'][0]['text'], text)
 
-    def test_database_errors_remain_visible_to_request_boundary(self):
-        with patch('conduit.workflow.connect', side_effect=RuntimeError('Controlled database failure')):
-            with self.assertRaisesRegex(RuntimeError, 'database failure'):
-                workflow.load_document(self.state)
 
-
-class GraphTests(WorkflowFixture):
+class GraphTests(DatabaseWorkflowFixture):
     def test_graph_runs_load_generate_validate_once_and_returns_cited_summary(self):
         record = RunRecord('summary')
         graph = workflow.build_summary_graph(self.model, record)
@@ -229,10 +228,7 @@ class GraphTests(WorkflowFixture):
         self.assertEqual(self.model.num_predict, 128)
 
 
-class RequestTests(WorkflowFixture):
-    def run_request(self, **changes):
-        return workflow.run_summary(**dict(self.state, model=self.model, **changes))
-
+class RequestTests(DatabaseWorkflowFixture):
     def test_request_saves_result_and_returns_exact_path_with_independent_ids(self):
         first = self.run_request()
         second = self.run_request()
@@ -249,25 +245,6 @@ class RequestTests(WorkflowFixture):
         self.assertEqual(len(list(self.directory.glob('*.json'))), 2)
         self.assertEqual(len(self.requests), 2)
 
-    def test_bad_public_inputs_are_rejected_before_query_trace_or_model(self):
-        for changes in [dict(question=None), dict(question='private-' + 'x' * 2000),
-                        dict(document_id=[]), dict(account_id='x' * 65), dict(reference_date='20261020')]:
-            with patch('conduit.workflow.connect', side_effect=AssertionError('Unexpected database access.')):
-                result = self.run_request(**changes)
-            self.assertEqual(result['outcome'], 'rejected')
-            saved_text = Path(result['run_record_path']).read_text()
-            self.assertNotIn('private-', saved_text)
-            self.assertEqual(json.loads(saved_text)['attempts'], [])
-        self.assertEqual(self.requests, [])
-
-    def test_clarification_is_operational_success_with_zero_attempts(self):
-        result = self.run_request(document_id=None)
-        saved = json.loads(Path(result['run_record_path']).read_text())
-        self.assertEqual(result['outcome'], 'clarification')
-        self.assertEqual(saved['outcome'], 'success')
-        self.assertEqual(saved['result']['outcome'], 'clarification')
-        self.assertEqual(saved['attempts'], [])
-
     def test_model_and_storage_errors_return_safe_failure_with_original_type(self):
         self.response = httpx.ReadTimeout('private-provider-detail')
         result = self.run_request()
@@ -283,21 +260,6 @@ class RequestTests(WorkflowFixture):
         self.assertEqual(saved['error'], 'RuntimeError')
         self.assertEqual(saved['attempts'], [])
         self.assertNotIn('private-', json.dumps(result))
-
-    def test_unexpected_graph_errors_are_recorded_then_reraised(self):
-        for error in [RuntimeError('Unexpected node failure'), ValueError('Unexpected node failure')]:
-            with self.subTest(error=type(error).__name__):
-                with patch('conduit.workflow.build_summary_graph') as build:
-                    build.return_value.invoke.side_effect = error
-                    with self.assertRaises(type(error)) as raised:
-                        self.run_request()
-                self.assertIs(raised.exception, error)
-        saved = [json.loads(path.read_text()) for path in self.directory.glob('*.json')]
-        self.assertEqual(len(saved), 2)
-        self.assertEqual({record['error'] for record in saved}, {'RuntimeError', 'ValueError'})
-        self.assertTrue(all(record['outcome'] == 'failure' for record in saved))
-        self.assertTrue(all(record['result']['reason'] == 'unexpected_error' for record in saved))
-        self.assertEqual(self.requests, [])
 
     def test_cli_save_failure_preserves_answer_or_model_failure_and_exits_nonzero(self):
         for response, expected in [(self.completion(json.dumps(self.answer)), 'answer'),
@@ -378,3 +340,50 @@ class RequestTests(WorkflowFixture):
                 seen.add(ancestor)
                 self.assertIn(ancestor, parents)
                 ancestor = parents[ancestor]
+
+
+class BoundaryTests(WorkflowFixture):
+    def test_missing_selection_never_connects_to_database(self):
+        with patch('conduit.workflow.connect', side_effect=AssertionError('Database must not be queried.')):
+            for document in [None, '   ']:
+                loaded = workflow.load_document(dict(self.state, document_id=document))
+                self.assertEqual(loaded['result']['outcome'], 'clarification')
+
+    def test_database_errors_remain_visible_to_request_boundary(self):
+        with patch('conduit.workflow.connect', side_effect=RuntimeError('Controlled database failure')):
+            with self.assertRaisesRegex(RuntimeError, 'database failure'):
+                workflow.load_document(self.state)
+
+    def test_bad_public_inputs_are_rejected_before_query_trace_or_model(self):
+        for changes in [dict(question=None), dict(question='private-' + 'x' * 2000),
+                        dict(document_id=[]), dict(account_id='x' * 65), dict(reference_date='20261020')]:
+            with patch('conduit.workflow.connect', side_effect=AssertionError('Unexpected database access.')):
+                result = self.run_request(**changes)
+            self.assertEqual(result['outcome'], 'rejected')
+            saved_text = Path(result['run_record_path']).read_text()
+            self.assertNotIn('private-', saved_text)
+            self.assertEqual(json.loads(saved_text)['attempts'], [])
+        self.assertEqual(self.requests, [])
+
+    def test_clarification_is_operational_success_with_zero_attempts(self):
+        result = self.run_request(document_id=None)
+        saved = json.loads(Path(result['run_record_path']).read_text())
+        self.assertEqual(result['outcome'], 'clarification')
+        self.assertEqual(saved['outcome'], 'success')
+        self.assertEqual(saved['result']['outcome'], 'clarification')
+        self.assertEqual(saved['attempts'], [])
+
+    def test_unexpected_graph_errors_are_recorded_then_reraised(self):
+        for error in [RuntimeError('Unexpected node failure'), ValueError('Unexpected node failure')]:
+            with self.subTest(error=type(error).__name__):
+                with patch('conduit.workflow.build_summary_graph') as build:
+                    build.return_value.invoke.side_effect = error
+                    with self.assertRaises(type(error)) as raised:
+                        self.run_request()
+                self.assertIs(raised.exception, error)
+        saved = [json.loads(path.read_text()) for path in self.directory.glob('*.json')]
+        self.assertEqual(len(saved), 2)
+        self.assertEqual({record['error'] for record in saved}, {'RuntimeError', 'ValueError'})
+        self.assertTrue(all(record['outcome'] == 'failure' for record in saved))
+        self.assertTrue(all(record['result']['reason'] == 'unexpected_error' for record in saved))
+        self.assertEqual(self.requests, [])

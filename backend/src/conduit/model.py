@@ -48,6 +48,20 @@ def create_model() -> ChatOllama:
     )
 
 
+def get_tracing_mode() -> str:
+    if os.environ.get('LANGSMITH_TRACING', '').strip().lower() != 'true':
+        return 'disabled'
+    return 'requested' if os.environ.get('LANGSMITH_API_KEY', '').strip() else 'missing_key'
+
+
+def flush_traces() -> None:
+    if get_tracing_mode() == 'requested':
+        try:
+            get_client().flush(timeout=3)
+        except LangSmithError:
+            warnings.warn('LangSmith trace delivery failed. Local inference was not repeated.', stacklevel=2)
+
+
 def call_model(model: ChatOllama, prompt: str, *, record: RunRecord | None = None) -> AIMessage:
     if not isinstance(prompt, str) or not prompt.strip():
         raise ValueError('A nonblank text prompt is required.')
@@ -55,12 +69,10 @@ def call_model(model: ChatOllama, prompt: str, *, record: RunRecord | None = Non
         raise ValueError(f'Prompt exceeds the {MAX_PROMPT_BYTES}-byte input limit. Nothing was truncated.')
 
     # warn if tracing is requested but no API key is set: default to running locally without tracing
-    tracing = os.environ.get('LANGSMITH_TRACING', '').strip().lower() == 'true'
-    trace_mode = 'requested' if tracing else 'disabled'
-    if tracing and not os.environ.get('LANGSMITH_API_KEY', '').strip():
+    trace_mode = get_tracing_mode()
+    tracing = trace_mode == 'requested'
+    if trace_mode == 'missing_key':
         warnings.warn('LangSmith tracing requested without an API key. Running locally without tracing.', stacklevel=2)
-        tracing = False
-        trace_mode = 'missing_key'
 
     # call the model with or without tracing context
     with tracing_context(enabled=tracing):
@@ -163,14 +175,7 @@ def main() -> int:
         except OSError:
             print('Local run record could not be saved. Check the output directory.', file=sys.stderr)
             status = 1
-        if (
-            os.environ.get('LANGSMITH_TRACING', '').strip().lower() == 'true'
-            and os.environ.get('LANGSMITH_API_KEY', '').strip()
-        ):
-            try:
-                get_client().flush(timeout=3)
-            except LangSmithError:
-                warnings.warn('LangSmith trace delivery failed. Local inference was not repeated.', stacklevel=2)
+        flush_traces()
     return status
 
 

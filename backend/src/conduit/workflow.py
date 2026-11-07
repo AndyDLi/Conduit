@@ -3,16 +3,12 @@
 import argparse
 from datetime import date
 import json
-import os
 import sys
 from uuid import UUID
-import warnings
 
 import psycopg
 from httpx import HTTPError
-from langchain_core.tracers.langchain import get_client
 from langsmith import tracing_context
-from langsmith.utils import LangSmithError
 from ollama import ResponseError
 from pydantic import ValidationError
 from typing import TypedDict
@@ -22,7 +18,15 @@ from langgraph.graph import END, START, StateGraph
 
 from .corpus.generate import MAX_CHARACTERS
 from .db.connection import connect
-from .model import MAX_PROMPT_BYTES, RUN_DIRECTORY, InvalidModelResponse, call_model, create_model
+from .model import (
+    MAX_PROMPT_BYTES,
+    RUN_DIRECTORY,
+    InvalidModelResponse,
+    call_model,
+    create_model,
+    flush_traces,
+    get_tracing_mode,
+)
 from .run_record import RunRecord
 from .seed.generate import REFERENCE_DATE
 from .summary import InvalidSummary, Summary, build_prompt, parse_summary
@@ -184,12 +188,10 @@ def run_summary(
                 reference_date=reference_date,
             )
             record.data['input'] = state.copy()
-            requested = os.environ.get('LANGSMITH_TRACING', '').strip().lower() == 'true'
-            enabled = requested and bool(os.environ.get('LANGSMITH_API_KEY', '').strip())
-            record.data['tracing'] = ('requested' if enabled else 'missing_key') if requested else 'disabled'
+            record.data['tracing'] = get_tracing_mode()
             
             # run the summary workflow with or without tracing context
-            with tracing_context(enabled=enabled):
+            with tracing_context(enabled=record.data['tracing'] == 'requested'):
                 config = {'run_id': UUID(request_id), 'metadata': {'request_id': request_id}}
                 result = build_summary_graph(prepared, record).invoke(state, config=config)['result']
     except (InvalidSummary, ValidationError, json.JSONDecodeError, InvalidModelResponse) as error:
@@ -226,14 +228,7 @@ def main() -> int:
         print('Local run record could not be saved. Check the output directory.', file=sys.stderr)
     else:
         print(f"Local run record: {result['run_record_path']}", file=sys.stderr)
-    if (
-        os.environ.get('LANGSMITH_TRACING', '').strip().lower() == 'true'
-        and os.environ.get('LANGSMITH_API_KEY', '').strip()
-    ):
-        try:
-            get_client().flush(timeout=3)
-        except LangSmithError:
-            warnings.warn('LangSmith trace delivery failed. Local inference was not repeated.', stacklevel=2)
+    flush_traces()
     return int(result['outcome'] in ('failure', 'rejected') or result['record_error'] is not None)
 
 

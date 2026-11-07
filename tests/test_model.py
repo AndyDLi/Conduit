@@ -34,16 +34,15 @@ class ModelTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.run_directory = Path(temporary.name) / 'runs'
-        self.addCleanup(patch.stopall)
-        patch.object(model, 'RUN_DIRECTORY', self.run_directory, create=True).start()
-        patch.dict(os.environ, {}, clear=True).start()
-        patch('socket.socket.connect', side_effect=AssertionError('Unexpected network access.')).start()
+        self.enterContext(patch.object(model, 'RUN_DIRECTORY', self.run_directory, create=True))
+        self.enterContext(patch.dict(os.environ, {}, clear=True))
+        self.enterContext(patch('socket.socket.connect', side_effect=AssertionError('Unexpected network access.')))
         self.trace_client = TraceClient(
             api_url='http://127.0.0.1:1', api_key='test-key',
             auto_batch_tracing=False, info={'version': 'test'},
         )
         self.addCleanup(self.trace_client.close)
-        patch('langsmith.run_trees.get_cached_client', return_value=self.trace_client).start()
+        self.enterContext(patch('langsmith.run_trees.get_cached_client', return_value=self.trace_client))
 
         def respond(request):
             self.requests.append(request)
@@ -56,7 +55,7 @@ class ModelTests(unittest.TestCase):
             self.addCleanup(native.close)
             return native
 
-        patch('langchain_ollama.chat_models.Client', side_effect=client).start()
+        self.enterContext(patch('langchain_ollama.chat_models.Client', side_effect=client))
 
     def test_one_native_nonstream_request_preserves_usage_and_settings(self):
         response = model.call_model(model.create_model(), '  Keep these spaces.  ')
