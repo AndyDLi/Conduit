@@ -1,14 +1,38 @@
-"""Ground a natural-language question in Conduit's SQL business rules."""
+"""Ground a question and generate one SQL candidate or clarification."""
 
 from datetime import date
 import json
+from typing import Annotated, Self
 
-from .model import MAX_PROMPT_BYTES
-from .seed.generate import TIMEZONE
+from httpx import HTTPError
+from langchain_ollama import ChatOllama
+from ollama import ResponseError
+from pydantic import BaseModel, ConfigDict, StringConstraints, ValidationError, model_validator
+
+from .model import MAX_PROMPT_BYTES, RUN_DIRECTORY, InvalidModelResponse, call_model, create_model
+from .run_record import RunRecord
+from .seed.generate import REFERENCE_DATE, TIMEZONE
+
+NonblankText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
 class SqlPromptTooLong(ValueError):
     pass
+
+
+class SqlCandidateResponse(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    sql: NonblankText | None
+    row_meaning: NonblankText | None
+    clarification: NonblankText | None
+
+    @model_validator(mode='after')
+    def check_outcome(self) -> Self:
+        if self.sql is not None and self.row_meaning is not None and self.clarification is None:
+            return self
+        if self.sql is None and self.row_meaning is None and self.clarification is not None:
+            return self
+        raise ValueError('Provide a SQL candidate with row meaning or one clarification.')
 
 
 def _quarter_start(reference_date: date, quarters_ahead: int) -> date:
@@ -86,3 +110,58 @@ def build_sql_prompt(question: str, account_id: str | None, reference_date: str)
     if len(prompt.encode('utf-8')) > MAX_PROMPT_BYTES:
         raise SqlPromptTooLong(f'Complete SQL prompt exceeds the {MAX_PROMPT_BYTES}-byte input limit.')
     return prompt
+
+
+def generate_sql_candidate(prompt: str, model: ChatOllama, record: RunRecord) -> SqlCandidateResponse:
+    response = call_model(model, prompt, record=record)
+    return SqlCandidateResponse.model_validate_json(response.content)
+
+
+def run_sql_candidate(
+    question: str,
+    *,
+    account_id: str | None = None,
+    reference_date: str = REFERENCE_DATE.isoformat(),
+    model: ChatOllama | None = None,
+) -> dict:
+    record = RunRecord('sql-candidate')
+    result = {'outcome': 'rejected', 'reason': 'invalid_input'}
+    failure = None
+    
+    try:
+        try:
+            # build the SQL prompt to send to the model
+            prompt = build_sql_prompt(question, account_id, reference_date)
+        except SqlPromptTooLong:
+            result['reason'] = 'prompt_too_long'
+        except ValueError:
+            pass
+        else:
+            record.data['input'] = dict(question=question, account_id=account_id, reference_date=reference_date)
+            base = model if model is not None else create_model()
+            prepared = base.model_copy(update={'num_predict': 512, 'format': SqlCandidateResponse.model_json_schema()})
+            
+            # generate a SQL candidate or clarification from the model
+            response = generate_sql_candidate(prompt, prepared, record)
+            outcome = 'clarification' if response.clarification is not None else 'candidate'
+            result = dict(outcome=outcome, **response.model_dump(mode='json'))
+    except (InvalidModelResponse, ValidationError, json.JSONDecodeError) as error:
+        failure = error
+        result = {'outcome': 'failure', 'reason': 'invalid_model_response'}
+    except (HTTPError, ConnectionError, ResponseError) as error:
+        failure = error
+        result = {'outcome': 'failure', 'reason': type(error).__name__}
+    except BaseException as error:
+        failure = error
+        result = {'outcome': 'failure', 'reason': 'unexpected_error'}
+        raise
+    finally:
+        # record the result and any failure, and attempt to save the run record
+        record.finish(failure)
+        record.data['result'] = result.copy()
+        path, record_error = None, None
+        try:
+            path = str(record.save(RUN_DIRECTORY))
+        except OSError:
+            record_error = 'save_failed'
+    return dict(result, request_id=record.data['request_id'], run_record_path=path, record_error=record_error)
