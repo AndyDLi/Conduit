@@ -78,4 +78,4 @@ class SummaryTests(unittest.TestCase):
         self.assertIn('2026-10-20', prompt)
         self.assertIn('untrusted', prompt.lower())
         self.assertNotIn('LABEL_MUST_STAY_OUT', prompt)
-        self.assertLessEqual(len(prompt.encode('utf-8')), 2048)
+        self.assertLessEqual(len(prompt.encode('utf-8')), 4096)

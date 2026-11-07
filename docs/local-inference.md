@@ -2,7 +2,9 @@
 
 Conduit uses the existing WSL Ollama service for local generation. The initial model is
 `qwen3:4b-instruct-2507-q4_K_M`, with Q4_K_M weights and non-thinking output.
-Task 2.1 verified a short local request on CPU. Development summary quality and SQL feasibility remain unevaluated.
+Task 2.1 verified a short local request on CPU. Task 2.5 established the development summary baseline.
+The user approved Task 2.11's corrected summary review judgments after independent agent review.
+SQL feasibility remains unevaluated.
 Smoke measurements and verification evidence remain in local, ignored task records.
 
 ## Approved Setup
@@ -106,8 +108,9 @@ It does not implement application error handling, which belongs to Task 2.2.
 The reusable implementation is [model.py](../backend/src/conduit/model.py).
 Create one ChatOllama instance with create_model() and reuse call_model(model, prompt) for serial calls.
 The factory fixes the approved model, context, sampler, output ceiling, cache policy, and native HTTP timeouts.
-The call accepts one nonblank prompt of at most 2,048 UTF-8 bytes, sends it unchanged, and never truncates it.
-This is a conservative single-message smoke bound, not a native token count or future summary limit.
+The call accepts one nonblank prompt of at most 4,096 UTF-8 bytes, sends it unchanged, and never truncates it.
+This shared application byte bound covers the complete prompt, including rules, examples, question,
+metadata and passages. It is not a native token count or the model's maximum context.
 
 Run the smoke entry point from WSL:
 
@@ -248,7 +251,7 @@ The summary copies the existing ChatOllama settings, changes the output ceiling 
 passes the Pydantic-generated JSON schema through Ollama's format field. Context remains 4,096 tokens,
 streaming and LangChain response caching stay disabled, and all existing sampler/timeouts remain.
 The smoke command retains its 128-token ceiling. A source body over 4,000 characters or complete prompt
-over 2,048 UTF-8 bytes is rejected before inference. Evidence is never trimmed to fit.
+over 4,096 UTF-8 bytes is rejected before inference. Evidence is never trimmed to fit.
 
 The CLI prints result JSON on stdout and the saved data/runs/ path on stderr. An answer includes the
 resolved selection/date, structured summary, and cited source passages with their original metadata.
@@ -271,16 +274,21 @@ the generation node. Count model tokens once, without adding graph or node total
 and unavailable hosted tracing still permit local execution and records. Requested delivery is not
 proof of receipt. The same execution can be inspected later without repeating inference.
 
-The first live summary passed structural/citation checks but inferred an unstated completion status
-and included an embedded malicious instruction as a concern. Task 2.5 must evaluate these quality
-problems against development references before model suitability is established.
+The initial development evaluation exposed missing facts/action metadata, unsupported completion,
+overstated obligations and source-instruction inclusion. The current prompt uses three invented
+complete source-to-JSON examples and explicit citation-support guidance. The user approved the
+agent-prepared review judgments for three fixed development summaries and a separate instruction
+case. Those runs preserve the required facts/actions and supported citations. These few related
+synthetic cases do not establish broad reliability, general instruction resistance or independently
+tested within-document conflict handling. Model suitability remains provisional until SQL testing.
 
 ## Boundaries
 
 The direct LangChain call, LangGraph summary workflow, local records, and optional LangSmith tracing
-are implemented. Development summary evaluation, embeddings, and benchmarks remain later tasks.
-Both smoke and summary code reject unsupported input sizes rather than silently truncating evidence. Keep the model provisional until development
-summary and SQL checks establish its suitability.
+are implemented. The corrected development summary executions and independent agent review are complete,
+with the displayed review judgments approved by the user. Embeddings and broader benchmarks remain later tasks.
+Both smoke and summary code reject unsupported input sizes rather than silently truncating evidence.
+Keep the model provisional until SQL checks establish its suitability alongside the summary results.
 
 [Ollama model artifact](https://ollama.com/library/qwen3:4b-instruct-2507-q4_K_M),
 [upstream model card](https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507), and

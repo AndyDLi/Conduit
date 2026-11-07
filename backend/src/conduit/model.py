@@ -18,7 +18,7 @@ from ollama import ResponseError
 from .run_record import RunRecord, SETTINGS_FIELDS
 
 MODEL = 'qwen3:4b-instruct-2507-q4_K_M'
-MAX_PROMPT_BYTES = 2048
+MAX_PROMPT_BYTES = 4096
 RUN_DIRECTORY = Path(__file__).resolve().parents[3] / 'data' / 'runs'
 SMOKE_PROMPT = 'Reply with exactly one sentence: Local inference is working.'
 

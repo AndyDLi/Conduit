@@ -83,14 +83,14 @@ class ModelTests(unittest.TestCase):
     def test_invalid_inputs_never_reach_the_runtime_and_boundary_is_preserved(self):
         native = model.create_model()
         record = RunRecord('input-check')
-        for prompt in ('', ' \n ', None, 42, 'x' * 2049, 'é' * 1025):
+        for prompt in ('', ' \n ', None, 42, 'x' * 4097, 'é' * 2049):
             with self.subTest(prompt_type=type(prompt).__name__), self.assertRaises(ValueError):
                 model.call_model(native, prompt, record=record)
         self.assertEqual(record.data['attempts'], [])
         self.assertEqual(self.requests, [])
-        prompt = 'é' * 1024
-        model.call_model(native, prompt)
-        self.assertEqual(json.loads(self.requests[0].content)['messages'][0]['content'], prompt)
+        for prompt in ('x' * 4096, 'é' * 2048):
+            model.call_model(native, prompt)
+            self.assertEqual(json.loads(self.requests[-1].content)['messages'][0]['content'], prompt)
 
     def test_missing_runtime_counts_remain_unknown(self):
         for missing in [('prompt_eval_count', 'eval_count'), ('eval_count',), ('prompt_eval_count',)]:
