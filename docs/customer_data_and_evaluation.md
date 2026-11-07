@@ -3,7 +3,9 @@
 Conduit models fictional customer relationships using real company names. Industries, contracts,
 tickets, and narratives are synthetic. Relational records answer exact SQL questions, while dated
 sources support summaries and cited answers. Data and reference checks are implemented.
-Model workflows and answer scoring remain future work.
+Selected-document summaries are implemented. The user approved the initial development evaluation
+and the corrected summary review judgments. The measured summary failures are resolved on those
+reviewed cases. SQL/RAG workflows and automated answer scoring remain future work.
 
 ## Schema
 
@@ -96,7 +98,8 @@ characters, including separators, without truncating evidence. All data is synth
 
 ## Workflow Rules
 
-The prepared references and cases capture these expectations. Model workflows are not yet implemented.
+The prepared references and cases capture these expectations. Selected-document summaries are
+implemented. The remaining SQL, RAG, and retained-context behavior stays in later phases.
 
 ### Evidence and Scope
 

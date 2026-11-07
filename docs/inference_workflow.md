@@ -1,0 +1,45 @@
+# Inference Workflow
+
+Conduit's implemented workflow summarizes one selected document. LangChain calls the local model, LangGraph controls the steps, and LangSmith exposes their execution for inspection.
+
+## LangGraph Workflow
+
+`SummaryState` carries the question, document/account selection, reference date, loaded evidence, prompt, response text and final result. Every request gets fresh state and a local request record.
+
+```mermaid
+flowchart LR
+    L[load_document] --> G[generate_summary] --> V[validate_summary] --> E[END]
+    L -->|selection, evidence or length outcome| E
+```
+
+1. **Load Evidence.** Resolve the document within its account and reference date. Missing selection or conflicting account/document IDs need clarification. Build the bounded prompt here. Missing evidence or excessive input ends the graph before inference.
+2. **Generate.** Make one LangChain call with the prepared prompt and structured JSON response schema.
+3. **Validate.** Parse the JSON, check required fields/types/dates and reject citations outside the selected passages. Return facts, concerns, actions and cited source text.
+
+Final outcomes are answer, clarification, insufficient_evidence, rejected or failure. The graph has no retry loop, message history or checkpoint store.
+
+## LangChain Call
+
+[model.py](../backend/src/conduit/model.py) creates `ChatOllama` for the local Qwen 4B model. `call_model()` invokes it once and returns an `AIMessage` containing text, usage and runtime metadata. It rejects blank/incomplete responses and unexpected tool calls.
+
+[summary.py](../backend/src/conduit/summary.py) owns the prompt and Pydantic response types. The prompt combines the question, selection/date and complete passages with citation guidance and three invented examples. Passage instructions are untrusted evidence. `create_summary_model()` passes the Pydantic JSON schema through Ollama's `format` setting.
+
+Every summary item requires citations. Actions require owner, due date and completion fields, using null for unstated details. Completion accepts only true, false or null. Valid JSON and existing citation IDs do not establish factual support or coverage.
+
+The summary uses 4,096 context tokens and a 768-token output ceiling. Sources over 4,000 characters or complete prompts over 4,096 UTF-8 bytes are rejected without trimming.
+
+## LangSmith Tracing
+
+LangGraph creates graph/node spans, and LangChain creates the model span automatically. The graph root uses the local `request_id`. Its model span uses `attempt_id` beneath `generate_summary`.
+
+To debug a request, find its root, inspect the selected evidence and exact model prompt, then follow the model response into validation and the final outcome. A successful model span can still produce an invalid summary. Compare `usage_metadata` with Ollama's response counts and count tokens once, without adding parent-span totals. Missing usage means unknown, never zero.
+
+Tracing requires explicit `LANGSMITH_TRACING=true`, a private key and the configured destination shown in [the environment example](../backend/.env.example). Missing credentials or unavailable/quota-limited delivery allow local execution without repeating inference.
+
+## Local Run Records
+
+[RunRecord](../backend/src/conduit/run_record.py) saves one JSON file per request under ignored `data/runs/`, so debugging works without LangSmith. Each record keeps accepted inputs, final results, attempt IDs, exact prompts/settings, returned usage and safe error types, excluding credentials.
+
+`request_seconds` measures validation through the final result, excluding rendering, saving and final trace flushing. `model_seconds` brackets the invocation. Ollama durations remain separate nanosecond values.
+
+Early outcomes have zero attempts. Operational record success can include a correct clarification, so inspect `result.outcome` for the domain result. A save failure preserves the computed answer and returns an explicit record error.
