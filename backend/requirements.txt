@@ -7,3 +7,4 @@ httpx==0.28.1
 langsmith==0.14.17
 langgraph==1.2.20
 pydantic==2.14.2
+pglast==6.17
