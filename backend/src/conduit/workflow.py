@@ -19,7 +19,6 @@ from langgraph.graph import END, START, StateGraph
 from .corpus.generate import MAX_CHARACTERS
 from .db.connection import connect
 from .model import (
-    MAX_PROMPT_BYTES,
     RUN_DIRECTORY,
     InvalidModelResponse,
     call_model,
@@ -29,7 +28,10 @@ from .model import (
 )
 from .run_record import RunRecord
 from .seed.generate import REFERENCE_DATE
-from .summary import InvalidSummary, Summary, build_prompt, parse_summary
+from .summary import MAX_SUMMARY_PROMPT_BYTES, InvalidSummary, Summary, build_prompt, parse_summary
+
+
+SUMMARY_READ_TIMEOUT = 240
 
 
 class _DocumentConnectionError(RuntimeError):
@@ -110,13 +112,14 @@ def build_summary_graph(model: ChatOllama, record: RunRecord):
         loaded = load_document(state)
         if 'result' not in loaded:
             prompt = build_prompt(state['question'], loaded['document'], loaded['passages'], state['reference_date'])
-            if len(prompt.encode('utf-8')) > MAX_PROMPT_BYTES:
+            if len(prompt.encode('utf-8')) > MAX_SUMMARY_PROMPT_BYTES:
                 return _terminal_result('rejected', 'prompt_too_long')
             loaded['prompt'] = prompt
         return loaded
 
     def generate(state: SummaryState) -> dict:
-        return {'response_text': call_model(model, state['prompt'], record=record).content}
+        response = call_model(model, state['prompt'], record=record, max_prompt_bytes=MAX_SUMMARY_PROMPT_BYTES)
+        return {'response_text': response.content}
 
     def validate(state: SummaryState) -> dict:
         summary = parse_summary(state['response_text'], state['passages'])
@@ -151,7 +154,7 @@ def build_summary_graph(model: ChatOllama, record: RunRecord):
 
 
 def create_summary_model(model: ChatOllama | None = None) -> ChatOllama:
-    base = model if model is not None else create_model()
+    base = model if model is not None else create_model(read_timeout=SUMMARY_READ_TIMEOUT)
     return base.model_copy(update={'num_predict': 768, 'format': Summary.model_json_schema()})
 
 
