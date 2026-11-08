@@ -67,9 +67,8 @@ class SqlCandidateTests(unittest.TestCase):
 
         self.enterContext(patch('langchain_ollama.chat_models.Client', side_effect=client))
 
-    def run_request(self, text, *, reason='stop', question='How many accounts are there?'):
-        self.requests.clear()
-        self.response = httpx.Response(200, json={
+    def completion(self, text, reason='stop'):
+        return httpx.Response(200, json={
             'model': MODEL,
             'message': {'role': 'assistant', 'content': text},
             'done': True,
@@ -77,6 +76,10 @@ class SqlCandidateTests(unittest.TestCase):
             'prompt_eval_count': 850,
             'eval_count': 50,
         })
+
+    def run_request(self, response, *, question='How many accounts are there?'):
+        self.requests.clear()
+        self.response = response
         result = self.sql_candidate.run_sql_candidate(question)
         record = json.loads(Path(result['run_record_path']).read_text(encoding='utf-8'))
         return result, record
@@ -85,11 +88,8 @@ class SqlCandidateTests(unittest.TestCase):
         candidate = {
             'sql': 'SELECT COUNT(*) FROM public.accounts',
             'row_meaning': 'One row with the account count',
-            'clarification': None,
         }
         clarification = {
-            'sql': None,
-            'row_meaning': None,
             'clarification': 'Do you mean individual contract value or total active account ACV?',
         }
         for outcome, fields, question in (
@@ -98,13 +98,21 @@ class SqlCandidateTests(unittest.TestCase):
         ):
             with self.subTest(outcome=outcome):
                 text = json.dumps(fields)
-                result, record = self.run_request(text, question=question)
+                result, record = self.run_request(self.completion(text), question=question)
                 self.assertEqual(result['outcome'], outcome)
-                self.assertEqual({key: result.get(key) for key in fields}, fields)
+                result_fields = dict(sql=None, row_meaning=None, clarification=None)
+                result_fields.update(fields)
+                self.assertEqual({key: result[key] for key in result_fields}, result_fields)
                 self.assertEqual(record['result']['outcome'], outcome)
                 self.assertEqual(len(self.requests), 1)
                 self.assertEqual(self.requests[0]['options']['num_predict'], 512)
-                self.assertEqual(set(self.requests[0]['format']['required']), set(fields))
+                schema = self.requests[0]['format']
+                variants = [schema['$defs'][branch['$ref'].rsplit('/', 1)[1]] for branch in schema['anyOf']]
+                self.assertEqual(
+                    {frozenset(variant['required']) for variant in variants},
+                    {frozenset(candidate), frozenset(clarification)},
+                )
+                self.assertTrue(all(variant['additionalProperties'] is False for variant in variants))
                 attempt, = record['attempts']
                 self.assertEqual(attempt['response_text'], text)
                 self.assertEqual(attempt['usage_metadata']['output_tokens'], 50)
@@ -113,7 +121,6 @@ class SqlCandidateTests(unittest.TestCase):
         candidate = {
             'sql': 'SELECT COUNT(*) FROM public.accounts',
             'row_meaning': 'One row with the account count',
-            'clarification': None,
         }
         for label, text, reason in (
             ('malformed JSON', '{', 'stop'),
@@ -122,7 +129,7 @@ class SqlCandidateTests(unittest.TestCase):
             ('truncated response', json.dumps(candidate), 'length'),
         ):
             with self.subTest(label=label):
-                result, record = self.run_request(text, reason=reason)
+                result, record = self.run_request(self.completion(text, reason))
                 self.assertEqual(result['outcome'], 'failure')
                 self.assertIsNone(result.get('sql'))
                 self.assertEqual(record['outcome'], 'failure')
@@ -131,8 +138,19 @@ class SqlCandidateTests(unittest.TestCase):
                 self.assertEqual(attempt['response_text'], text)
                 self.assertEqual(attempt['response_metadata']['done_reason'], reason)
 
+    def test_invalid_provider_body_returns_one_recorded_failure(self):
+        for body, error in ((b'\xff', 'UnicodeDecodeError'), (b'null', 'TypeError')):
+            with self.subTest(error=error):
+                result, record = self.run_request(httpx.Response(200, content=body))
+                self.assertEqual(result['outcome'], 'failure')
+                self.assertEqual(result['reason'], 'invalid_model_response')
+                self.assertEqual(len(self.requests), 1)
+                attempt, = record['attempts']
+                self.assertEqual(attempt['error'], error)
+                self.assertIsNone(attempt['usage_metadata'])
+
     def test_oversized_prompt_is_rejected_with_zero_attempts(self):
-        result, record = self.run_request('{}', question='é' * 2000)
+        result, record = self.run_request(self.completion('{}'), question='é' * 2000)
         self.assertEqual(result['outcome'], 'rejected')
         self.assertEqual(result['reason'], 'prompt_too_long')
         self.assertEqual(self.requests, [])

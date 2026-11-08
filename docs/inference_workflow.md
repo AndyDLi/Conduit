@@ -20,13 +20,13 @@ Final outcomes are answer, clarification, insufficient_evidence, rejected or fai
 
 ## LangChain Call
 
-[model.py](../backend/src/conduit/model.py) creates `ChatOllama` for the local Qwen 4B model. `call_model()` invokes it once and returns an `AIMessage` containing text, usage and runtime metadata. It rejects blank/incomplete responses and unexpected tool calls.
+[model.py](../backend/src/conduit/model.py) creates `ChatOllama` for the local `qwen3.5:4b-q4_K_M` model with thinking disabled. `call_model()` invokes it once and returns an `AIMessage` containing text, usage and runtime metadata. It rejects blank or incomplete responses and unexpected tool calls.
 
 [summary.py](../backend/src/conduit/summary.py) owns the prompt and Pydantic response types. The prompt combines the question, selection/date and complete passages with citation guidance and three invented examples. Passage instructions are untrusted evidence. `create_summary_model()` passes the Pydantic JSON schema through Ollama's `format` setting.
 
 Every summary item requires citations. Actions require owner, due date and completion fields, using null for unstated details. Completion accepts only true, false or null. Valid JSON and existing citation IDs do not establish factual support or coverage.
 
-The summary uses 4,096 context tokens and a 768-token output ceiling. Sources over 4,000 characters or complete prompts over 4,096 UTF-8 bytes are rejected without trimming.
+The summary uses a 4,096-token context, a 768-token output ceiling and a 240-second HTTP read timeout. It rejects sources over 4,000 characters or complete prompts over 4,608 UTF-8 bytes without trimming.
 
 ## LangSmith Tracing
 

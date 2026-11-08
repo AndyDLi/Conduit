@@ -20,7 +20,7 @@ from psycopg import sql
 
 from conduit.db.bootstrap import bootstrap
 from conduit.db.connection import connect
-from conduit.model import InvalidModelResponse, create_model
+from conduit.model import MODEL, InvalidModelResponse, create_model
 from conduit.run_record import RunRecord
 from conduit import workflow
 
@@ -83,7 +83,7 @@ class WorkflowFixture(unittest.TestCase):
 
     def completion(self, text, reason='stop'):
         return httpx.Response(200, json={
-            'model': 'qwen3:4b-instruct-2507-q4_K_M', 'message': {'role': 'assistant', 'content': text},
+            'model': MODEL, 'message': {'role': 'assistant', 'content': text},
             'done': True, 'done_reason': reason, 'prompt_eval_count': 19, 'eval_count': 6,
         })
 
@@ -200,6 +200,34 @@ class GraphTests(DatabaseWorkflowFixture):
         self.assertEqual(record.data['attempts'], [])
         self.assertEqual(self.requests, [])
 
+    def test_summary_prompt_accepts_4608_bytes_and_rejects_one_more(self):
+        loaded = workflow.load_document(self.state)
+        base = workflow.build_prompt('', loaded['document'], loaded['passages'], self.state['reference_date'])
+        pairs, extra = divmod(4608 - len(base.encode('utf-8')), 2)
+        question = 'é' * pairs + 'x' * extra
+
+        record = RunRecord('summary')
+        result = workflow.build_summary_graph(self.model, record).invoke(dict(self.state, question=question))['result']
+        self.assertEqual(result['outcome'], 'answer')
+        attempt, = record.data['attempts']
+        prompt = attempt['prompt']
+        self.assertEqual(len(prompt.encode('utf-8')), 4608)
+        self.assertEqual(json.loads(prompt.split('\nACTUAL REQUEST:\n', 1)[1])['question'], question)
+
+        overflow = RunRecord('summary')
+        result = workflow.build_summary_graph(self.model, overflow).invoke(dict(self.state, question=question + 'x'))
+        self.assertEqual(result['result']['reason'], 'prompt_too_long')
+        self.assertEqual(overflow.data['attempts'], [])
+        self.assertEqual(len(self.requests), 1)
+
+    def test_default_summary_uses_a_240_second_read_timeout(self):
+        prepared = workflow.create_summary_model()
+        record = RunRecord('summary')
+        result = workflow.build_summary_graph(prepared, record).invoke(self.state)['result']
+        self.assertEqual(result['outcome'], 'answer')
+        self.assertEqual(self.requests[0].extensions['timeout']['read'], 240)
+        self.assertEqual(self.requests[0].extensions['timeout']['connect'], 3)
+
     def test_model_json_and_citation_failures_stop_after_one_attempt(self):
         wrong_citation = deepcopy(self.answer)
         wrong_citation['facts'][0]['citations'] = ['D2:p1']
@@ -222,6 +250,7 @@ class GraphTests(DatabaseWorkflowFixture):
         payload = json.loads(self.requests[0].content)
         self.assertEqual(payload['options']['num_predict'], 768)
         self.assertEqual(payload['options']['num_ctx'], 4096)
+        self.assertEqual(self.requests[0].extensions['timeout']['read'], 120)
         self.assertIs(payload['stream'], False)
         self.assertEqual(set(payload['format']['properties']), {'facts', 'concerns', 'actions'})
         self.assertEqual(record.data['attempts'][0]['settings']['format'], payload['format'])

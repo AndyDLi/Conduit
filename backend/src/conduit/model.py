@@ -17,7 +17,7 @@ from ollama import ResponseError
 
 from .run_record import RunRecord, SETTINGS_FIELDS
 
-MODEL = 'qwen3:4b-instruct-2507-q4_K_M'
+MODEL = 'qwen3.5:4b-q4_K_M'
 MAX_PROMPT_BYTES = 4096
 RUN_DIRECTORY = Path(__file__).resolve().parents[3] / 'data' / 'runs'
 SMOKE_PROMPT = 'Reply with exactly one sentence: Local inference is working.'
@@ -29,7 +29,7 @@ class InvalidModelResponse(ValueError):
         self.response = response
 
 
-def create_model() -> ChatOllama:
+def create_model(*, read_timeout: float = 120) -> ChatOllama:
     return ChatOllama(
         model=MODEL,
         base_url='http://127.0.0.1:11434',
@@ -41,10 +41,11 @@ def create_model() -> ChatOllama:
         top_k=20,
         repeat_penalty=1,
         keep_alive='2m',
+        reasoning=False,
         disable_streaming=True,
         validate_model_on_init=False,
         cache=False,
-        client_kwargs={'timeout': Timeout(120, connect=3), 'trust_env': False},
+        client_kwargs={'timeout': Timeout(120, connect=3, read=read_timeout), 'trust_env': False},
     )
 
 
@@ -62,11 +63,17 @@ def flush_traces() -> None:
             warnings.warn('LangSmith trace delivery failed. Local inference was not repeated.', stacklevel=2)
 
 
-def call_model(model: ChatOllama, prompt: str, *, record: RunRecord | None = None) -> AIMessage:
+def call_model(
+    model: ChatOllama,
+    prompt: str,
+    *,
+    record: RunRecord | None = None,
+    max_prompt_bytes: int = MAX_PROMPT_BYTES,
+) -> AIMessage:
     if not isinstance(prompt, str) or not prompt.strip():
         raise ValueError('A nonblank text prompt is required.')
-    if len(prompt.encode('utf-8')) > MAX_PROMPT_BYTES:
-        raise ValueError(f'Prompt exceeds the {MAX_PROMPT_BYTES}-byte input limit. Nothing was truncated.')
+    if len(prompt.encode('utf-8')) > max_prompt_bytes:
+        raise ValueError(f'Prompt exceeds the {max_prompt_bytes}-byte input limit. Nothing was truncated.')
 
     # warn if tracing is requested but no API key is set: default to running locally without tracing
     trace_mode = get_tracing_mode()

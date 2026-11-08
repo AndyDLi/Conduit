@@ -15,7 +15,7 @@ from conduit.run_record import RunRecord
 
 def completion(**changes):
     result = {
-        'model': 'qwen3:4b-instruct-2507-q4_K_M',
+        'model': model.MODEL,
         'message': {'role': 'assistant', 'content': 'Local inference is working.'},
         'done': True,
         'done_reason': 'stop',
@@ -58,12 +58,15 @@ class ModelTests(unittest.TestCase):
         self.enterContext(patch('langchain_ollama.chat_models.Client', side_effect=client))
 
     def test_one_native_nonstream_request_preserves_usage_and_settings(self):
-        response = model.call_model(model.create_model(), '  Keep these spaces.  ')
+        record = RunRecord('model-smoke')
+        response = model.call_model(model.create_model(), '  Keep these spaces.  ', record=record)
         self.assertEqual(len(self.requests), 1)
         request = self.requests[0]
         payload = json.loads(request.content)
         self.assertEqual(str(request.url), 'http://127.0.0.1:11434/api/chat')
-        self.assertEqual(payload['model'], 'qwen3:4b-instruct-2507-q4_K_M')
+        self.assertEqual(payload['model'], 'qwen3.5:4b-q4_K_M')
+        self.assertIs(payload['think'], False)
+        self.assertIs(record.data['attempts'][0]['settings']['reasoning'], False)
         self.assertIs(payload['stream'], False)
         self.assertEqual(payload['messages'][0]['content'], '  Keep these spaces.  ')
         self.assertEqual(payload['keep_alive'], '2m')
