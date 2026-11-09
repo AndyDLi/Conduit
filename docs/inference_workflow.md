@@ -6,7 +6,7 @@ LangSmith exposes the graph, node, and model spans for inspection.
 
 ## LangGraph Workflows
 
-### Selected-document summary
+### Selected-Document Summary
 
 `SummaryState` carries the question, document/account selection, reference date, loaded evidence, prompt, response text and final result. Every request gets fresh state and a local request record.
 
@@ -24,58 +24,36 @@ Final outcomes are answer, clarification, insufficient_evidence, rejected or fai
 
 ### Standalone SQL
 
-`run_sql()` takes a question, an optional resolved account ID, and a reference date. The default date is the
-fixed data snapshot. The SQL graph carries this context through the initial candidate and any repair.
+`run_sql()` takes a question, an optional account ID, and a reference date that defaults to the
+data snapshot. The model uses the approved tables and business rules to propose one query or ask
+for clarification. Conduit validates the query before connecting as the restricted PostgreSQL
+reader. An empty result still counts as an answer and keeps its column metadata.
 [SQL workflow](../backend/src/conduit/sql_workflow.py)
 
-1. Build a bounded prompt with the approved tables, business rules, and request context. The model
-   returns one SQL candidate with its row meaning or asks for clarification.
-2. Validate the candidate against the read policy before connecting. Execute accepted SQL through the
-   restricted PostgreSQL reader. An answer includes the executed SQL, row meaning, typed rows, ordered
-   column metadata, and a truncation flag. An empty result keeps its columns and counts as an answer.
-3. Allow one repair after an undefined column or grouping error from PostgreSQL. Give the model the same
-   request context, the failed SQL, and a fixed error hint. The repair must fit the prompt cap and pass the
-   same validator and executor. The graph ends after repaired execution.
+An undefined column or grouping error allows one repair. The model gets the original context, failed
+SQL, and a fixed hint. The revised query goes through the same checks. If the model states both
+contract and account value as possible bases for a threshold, Conduit can turn that clarification
+into a direct question. The run record keeps the raw reply.
 
-Clarification, rejection, and failure are separate outcomes. When the model returns a statement
-about a threshold that explicitly compares individual contract value with total account value,
-Conduit asks which value basis to use. The run record keeps the model's raw reply.
-
-SQL uses a 4,608-byte initial prompt cap, a 4,096-byte repair cap, a 4,096-token context, a 512-token
-output ceiling, and a 240-second model read timeout per attempt.
+The initial prompt can use up to 4,608 bytes and the repair prompt up to 4,096 bytes. Each model call
+uses a 4,096-token context, a 512-token output limit, and a 240-second read timeout.
 
 ## Local HTTP Service
 
-With the existing database and Ollama services running, load the private environment and start
-Uvicorn from the repository root in WSL.
+- `GET /health` checks that the API is running without contacting PostgreSQL or Ollama.
+- `POST /sql` returns the executed query, typed rows, ordered columns, filters, and a short explanation
+  of what the rows mean and whether the result was truncated.
+- `POST /summary` returns facts, concerns, actions, and cited passages. If `document_id` is missing,
+  it asks the caller to select a document.
 
-```bash
-set -a
-source backend/.env
-set +a
-PYTHONPATH=backend/src .venv/bin/python -m uvicorn conduit.api:app --host 127.0.0.1 --workers 1
-```
+Both POST routes take a nonblank `question` of up to 2,000 characters and optional `account_id` and
+`reference_date`. Selection IDs can be up to 64 characters. Dates use `YYYY-MM-DD` and default to
+the 2026-10-20 snapshot in America/New_York.
 
-`GET /health` reports process liveness without contacting PostgreSQL or Ollama. `POST /sql`
-accepts a JSON `question`, optional `account_id`, and optional `reference_date`. `POST /summary`
-also accepts optional `document_id`. Omit it to request a document-selection clarification.
-The question must be nonblank and at most 2,000 characters. Selection IDs are strings of up to
-64 characters or null. The date uses `YYYY-MM-DD` and defaults to the 2026-10-20 snapshot in
-America/New_York.
-
-The POST responses use `outcome`. Answers, clarifications, and insufficient evidence return 200.
-Rejections return 422, and workflow failures return 500. The single local worker handles one
-workflow at a time. Overlapping POSTs return 503 with `reason` set to `inference_busy`. When a
-workflow completes, use `request_id` to find its file under `data/runs/`. `record_error` reports
-any save failure alongside the workflow outcome.
-
-SQL answers include the executed query, row meaning, account selection, reference date, and
-ordered column names with PostgreSQL type IDs. Rows are arrays in column order. Decimals use
-exact strings, dates use ISO strings, and missing values use JSON null. `interpreted_filters`
-shows clause-tagged conditions from the executed query, including conditions local to a join or
-subquery. A null expression means the SQL renderer could not reproduce that condition faithfully.
-The explanation describes the rows returned and indicates when the executor truncated the result.
-Summary answers include structured facts, concerns, and actions with their cited source passages.
+The `outcome` field distinguishes answers, clarifications, and insufficient evidence (200) from
+rejections (422) and failures (500). The API runs one workflow at a time and returns 503 with
+`inference_busy` when another is running. Use `request_id` to find the record under `data/runs/`.
+If the save fails, `record_error` reports it alongside the outcome.
 
 ## LangChain Call
 
@@ -103,7 +81,5 @@ Tracing requires explicit `LANGSMITH_TRACING=true`, a private key and the config
 
 Early outcomes have zero attempts. Operational record success can include a correct clarification, so inspect `result.outcome` for the domain result. A save failure preserves the computed answer and returns an explicit record error.
 
-Each SQL attempt that reaches the executor records its outcome and any safe reason, PostgreSQL error code,
-and elapsed time. A successful repair keeps the first execution error in the same request record. Saved
-rows represent money as exact decimal strings and dates in ISO format. The Python result retains its
-Psycopg values.
+The run record shows each SQL executor outcome, with the elapsed time, safe failure reason, and
+PostgreSQL error code when available. If a repair succeeds, the record still shows the first error.
