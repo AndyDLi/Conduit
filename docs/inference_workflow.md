@@ -40,7 +40,7 @@ about a threshold that explicitly compares individual contract value with total 
 Conduit asks which value basis to use. The run record keeps the model's raw reply.
 
 SQL uses a 4,608-byte initial prompt cap, a 4,096-byte repair cap, a 4,096-token context, a 512-token
-output ceiling, and a 120-second model read timeout.
+output ceiling, and a 240-second model read timeout per attempt.
 
 ## Local HTTP Service
 

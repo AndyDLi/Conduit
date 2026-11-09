@@ -14,6 +14,7 @@ from .run_record import RunRecord
 from .seed.generate import REFERENCE_DATE, TIMEZONE
 
 MAX_SQL_INITIAL_PROMPT_BYTES = 4608
+SQL_READ_TIMEOUT = 240
 
 NonblankText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
@@ -179,7 +180,7 @@ def generate_sql_candidate(prompt: str, model: ChatOllama, record: RunRecord) ->
 
 
 def create_sql_model(model: ChatOllama | None = None) -> ChatOllama:
-    base = model if model is not None else create_model()
+    base = model if model is not None else create_model(read_timeout=SQL_READ_TIMEOUT)
     return base.model_copy(update={'num_predict': 512, 'format': SQL_RESPONSE.json_schema()})
 
 

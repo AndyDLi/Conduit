@@ -322,8 +322,10 @@ class SqlWorkflowTests(unittest.TestCase):
 
     def test_traced_repair_links_both_attempt_ids_to_one_request(self):
         responses = iter([BAD_COLUMN, READ])
+        timeouts = []
 
         def respond(request):
+            timeouts.append(request.extensions['timeout'])
             content = json.dumps({'sql': next(responses), 'row_meaning': ROW_MEANING})
             return httpx.Response(200, json={
                 'model': 'local-test-model', 'message': {'role': 'assistant', 'content': content},
@@ -351,6 +353,7 @@ class SqlWorkflowTests(unittest.TestCase):
             result = self.workflow.run_sql('List contract values and dates.')
 
         self.assertEqual(result['outcome'], 'answer')
+        self.assertEqual([(item['connect'], item['read']) for item in timeouts], [(3, 240), (3, 240)])
         record = self.saved(result)
         self.assertEqual(record['tracing'], 'requested')
         request_id = UUID(record['request_id'])
