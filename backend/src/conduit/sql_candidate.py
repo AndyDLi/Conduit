@@ -120,6 +120,11 @@ def generate_sql_candidate(prompt: str, model: ChatOllama, record: RunRecord) ->
     return SQL_RESPONSE.validate_json(response.content)
 
 
+def create_sql_model(model: ChatOllama | None = None) -> ChatOllama:
+    base = model if model is not None else create_model()
+    return base.model_copy(update={'num_predict': 512, 'format': SQL_RESPONSE.json_schema()})
+
+
 def run_sql_candidate(
     question: str,
     *,
@@ -141,8 +146,7 @@ def run_sql_candidate(
             pass
         else:
             record.data['input'] = dict(question=question, account_id=account_id, reference_date=reference_date)
-            base = model if model is not None else create_model()
-            prepared = base.model_copy(update={'num_predict': 512, 'format': SQL_RESPONSE.json_schema()})
+            prepared = create_sql_model(model)
 
             # generate a SQL candidate or clarification from the model
             try:
