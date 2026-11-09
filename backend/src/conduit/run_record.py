@@ -45,11 +45,11 @@ class RunRecord:
         self.data['attempts'].append(attempt)
         return attempt
 
-    def finish(self, error: BaseException | None = None):
+    def finish(self, error: BaseException | None = None, *, error_type: str | None = None):
         if self.data['outcome'] is None:
             self.data['request_seconds'] = perf_counter() - self._started
-            self.data['outcome'] = 'success' if error is None else 'failure'
-            self.data['error'] = type(error).__name__ if error is not None else None
+            self.data['error'] = type(error).__name__ if error is not None else error_type
+            self.data['outcome'] = 'success' if self.data['error'] is None else 'failure'
 
     def save(self, directory: Path) -> Path:
         if self.data['outcome'] is None:

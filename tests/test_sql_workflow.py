@@ -6,17 +6,23 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+from uuid import UUID
 
+import httpx
 from langchain_core.messages import AIMessage
 from langchain_ollama import ChatOllama
-from psycopg.errors import QueryCanceled, UndefinedColumn
+from langsmith import Client as TraceClient
+from ollama import Client as OllamaClient
+from psycopg.errors import GroupingError, QueryCanceled, UndefinedColumn
 
 from conduit import sql_execution
+from conduit.run_record import RunRecord
 
 
 READ = 'SELECT annual_value_usd, end_date, renewal_date FROM public.contracts'
 BAD_COLUMN = 'SELECT missing_column FROM public.contracts'
 ROW_MEANING = 'One row per contract'
+INVOKE_MODEL = ChatOllama.invoke
 
 
 class SqlWorkflowTests(unittest.TestCase):
@@ -27,7 +33,7 @@ class SqlWorkflowTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, LANGSMITH_TRACING='false', LANGSMITH_API_KEY=''))
         self.enterContext(patch('socket.socket.connect', side_effect=AssertionError('Unexpected network access.')))
         directory = self.enterContext(tempfile.TemporaryDirectory())
-        self.enterContext(patch.object(sql_workflow, 'RUN_DIRECTORY', Path(directory), create=True))
+        self.enterContext(patch.object(sql_workflow, 'RUN_DIRECTORY', Path(directory)))
         self.invoke = self.enterContext(patch.object(ChatOllama, 'invoke', autospec=True))
         self.connect = self.enterContext(patch.object(sql_execution, 'connect_reader'))
         self.read = self.enterContext(patch.object(sql_execution, '_read_query'))
@@ -67,6 +73,10 @@ class SqlWorkflowTests(unittest.TestCase):
         self.assertIsInstance(result['rows'][0][0], Decimal)
         self.assertIsInstance(result['rows'][0][1], date)
         self.assertFalse(result['truncated'])
+        record = self.saved(result)
+        self.assertEqual(record['request_id'], result['request_id'])
+        self.assertEqual(record['result']['rows'], [['1500.00', '2027-02-03', None]])
+        self.assertEqual(record['attempts'][0]['usage_metadata']['total_tokens'], 900)
         self.invoke.assert_called_once()
         self.connect.assert_called_once_with()
         self.assertEqual(self.read.call_args.args[1], READ)
@@ -104,6 +114,10 @@ class SqlWorkflowTests(unittest.TestCase):
                     self.assertEqual(result['clarification'], clarification)
                 else:
                     self.assertEqual(result['reason'], 'invalid_model_response')
+                    record = self.saved(result)
+                    self.assertEqual(record['outcome'], 'failure')
+                    self.assertEqual(record['error'], 'InvalidModelResponse')
+                    self.assertEqual(record['attempts'][0]['error'], 'InvalidModelResponse')
                 self.invoke.assert_called_once()
                 self.connect.assert_not_called()
 
@@ -118,6 +132,9 @@ class SqlWorkflowTests(unittest.TestCase):
                 result = self.workflow.run_sql(**inputs)
 
                 self.assertEqual((result['outcome'], result['reason']), ('rejected', reason))
+                record = self.saved(result)
+                self.assertEqual(record['attempts'], [])
+                self.assertNotIn('input', record)
                 self.invoke.assert_not_called()
                 self.connect.assert_not_called()
 
@@ -137,23 +154,167 @@ class SqlWorkflowTests(unittest.TestCase):
         self.invoke.side_effect = [self.candidate(BAD_COLUMN), self.candidate(READ)]
         self.read.side_effect = [UndefinedColumn('private server detail'), self.read.return_value]
 
-        result = self.workflow.run_sql('List contract values and dates.')
+        question = "List this account's contract values and dates."
+        result = self.workflow.run_sql(question, account_id='A000003', reference_date='2026-06-30')
 
         self.assertEqual(result['outcome'], 'answer')
         self.assertEqual(result['sql'], READ)
         self.assertEqual(result['rows'], self.rows)
         self.assertEqual(self.invoke.call_count, 2)
         self.assertEqual([call.args[1] for call in self.read.call_args_list], [BAD_COLUMN, READ])
+        record = self.saved(result)
+        first, second = record['attempts']
+        self.assertNotEqual(first['attempt_id'], second['attempt_id'])
+        self.assertEqual(first['sql_execution']['outcome'], 'failure')
+        self.assertEqual(first['sql_execution']['reason'], 'database_error')
+        self.assertEqual(first['sql_execution']['sqlstate'], '42703')
+        self.assertGreaterEqual(first['sql_execution']['execution_seconds'], 0)
+        self.assertEqual(second['sql_execution']['outcome'], 'success')
+        self.assertNotIn('private server detail', json.dumps(record))
+        prompt = self.invoke.call_args.args[1]
+        self.assertLessEqual(len(prompt.encode('utf-8')), 4096)
+        self.assertNotIn('INVENTED EXAMPLES', prompt)
+        self.assertNotIn('private server detail', prompt)
+        request = json.loads(prompt.split('\nACTUAL REQUEST:\n', 1)[1])
+        self.assertEqual(request, {
+            'question': question,
+            'account_id': 'A000003',
+            'reference_date': '2026-06-30',
+            'next_quarter_start': '2026-07-01',
+            'next_quarter_end': '2026-10-01',
+            'repair': {
+                'failed_sql': BAD_COLUMN,
+                'hint': 'PostgreSQL could not resolve a column. Check column names and aliases.',
+            },
+        })
 
     def test_two_eligible_read_errors_end_in_failure(self):
-        revised = 'SELECT another_missing_column FROM public.contracts'
+        revised = 'SELECT account_id, count(*) FROM public.contracts'
         self.invoke.side_effect = [self.candidate(BAD_COLUMN), self.candidate(revised)]
-        self.read.side_effect = [UndefinedColumn('first failure'), UndefinedColumn('second failure')]
+        self.read.side_effect = [UndefinedColumn('first failure'), GroupingError('second failure')]
 
         result = self.workflow.run_sql('List contract values and dates.')
 
         self.assertEqual((result['outcome'], result['reason']), ('failure', 'repair_exhausted'))
-        self.assertEqual(result['sqlstate'], '42703')
+        self.assertEqual(result['sqlstate'], '42803')
         self.assertNotIn('rows', result)
         self.assertEqual(self.invoke.call_count, 2)
         self.assertEqual([call.args[1] for call in self.read.call_args_list], [BAD_COLUMN, revised])
+        record = self.saved(result)
+        self.assertEqual(record['result']['reason'], 'repair_exhausted')
+        self.assertEqual([a['sql_execution']['sqlstate'] for a in record['attempts']], ['42703', '42803'])
+
+    def test_repair_that_needs_clarification_or_is_unusable_ends_without_another_read(self):
+        for response, outcome, reason in (
+            (self.completion({'clarification': 'Which account?'}), 'clarification', None),
+            (self.candidate(READ, done_reason='length'), 'failure', 'invalid_model_response'),
+            (self.candidate('DELETE FROM public.contracts'), 'rejected', 'prohibited'),
+        ):
+            with self.subTest(outcome=outcome):
+                self.invoke.reset_mock()
+                self.connect.reset_mock()
+                self.read.reset_mock()
+                self.invoke.side_effect = [self.candidate(BAD_COLUMN), response]
+                self.read.side_effect = UndefinedColumn('private server detail')
+
+                result = self.workflow.run_sql('List contract values and dates.')
+
+                self.assertEqual((result['outcome'], result.get('reason')), (outcome, reason))
+                self.assertNotIn('rows', result)
+                self.assertEqual(self.invoke.call_count, 2)
+                self.connect.assert_called_once_with()
+                self.assertEqual([call.args[1] for call in self.read.call_args_list], [BAD_COLUMN])
+
+    def test_overlong_repair_prompt_stops_before_a_second_model_call(self):
+        sql = BAD_COLUMN + ' -- ' + 'é' * 1900
+        self.invoke.return_value = self.candidate(sql)
+        self.read.side_effect = UndefinedColumn('private server detail')
+
+        result = self.workflow.run_sql('List contract values and dates.')
+
+        self.assertEqual((result['outcome'], result['reason']), ('failure', 'repair_prompt_too_long'))
+        self.assertEqual(result['sqlstate'], '42703')
+        attempt, = self.saved(result)['attempts']
+        self.assertEqual(attempt['sql_execution']['sqlstate'], '42703')
+        self.invoke.assert_called_once()
+        self.connect.assert_called_once_with()
+
+    def test_save_failure_keeps_the_answer_and_reports_a_safe_error(self):
+        self.invoke.return_value = self.candidate(READ)
+
+        with patch.object(RunRecord, 'save', side_effect=OSError('private record location')):
+            result = self.workflow.run_sql('List contract values and dates.')
+
+        self.assertEqual(result['outcome'], 'answer')
+        self.assertEqual(result['rows'], self.rows)
+        self.assertIsNone(result['run_record_path'])
+        self.assertEqual(result['record_error'], 'save_failed')
+        self.assertNotIn('private record location', str(result))
+
+    def test_empty_and_truncated_results_keep_columns_and_status_in_the_record(self):
+        self.invoke.return_value = self.candidate(READ)
+        for rows, truncated in (([], False), (self.rows * 100, True)):
+            with self.subTest(truncated=truncated):
+                self.read.return_value = {
+                    'outcome': 'success', 'columns': self.columns, 'rows': rows, 'truncated': truncated,
+                }
+
+                result = self.workflow.run_sql('List contract values and dates.')
+
+                self.assertEqual(result['outcome'], 'answer')
+                self.assertEqual(result['columns'], self.columns)
+                self.assertEqual(result['rows'], rows)
+                self.assertIs(result['truncated'], truncated)
+                saved_result = self.saved(result)['result']
+                self.assertIs(saved_result['truncated'], truncated)
+                self.assertEqual(saved_result['columns'], self.columns)
+                self.assertEqual(len(saved_result['rows']), len(rows))
+
+    def test_traced_repair_links_both_attempt_ids_to_one_request(self):
+        responses = iter([BAD_COLUMN, READ])
+
+        def respond(request):
+            content = json.dumps({'sql': next(responses), 'row_meaning': ROW_MEANING})
+            return httpx.Response(200, json={
+                'model': 'local-test-model', 'message': {'role': 'assistant', 'content': content},
+                'done': True, 'done_reason': 'stop', 'prompt_eval_count': 850, 'eval_count': 50,
+            })
+
+        def create_client(**kwargs):
+            client = OllamaClient(**kwargs, transport=httpx.MockTransport(respond))
+            self.addCleanup(client.close)
+            return client
+
+        self.invoke.side_effect = INVOKE_MODEL
+        self.read.side_effect = [UndefinedColumn('private server detail'), self.read.return_value]
+        trace_client = TraceClient(api_url='http://127.0.0.1:1', api_key='test-key',
+                                   auto_batch_tracing=False, info={'version': 'test'})
+        self.addCleanup(trace_client.close)
+        spans = []
+        with (
+            patch.dict(os.environ, LANGSMITH_TRACING='true', LANGSMITH_API_KEY='test-key'),
+            patch('langchain_ollama.chat_models.Client', side_effect=create_client),
+            patch('langsmith.run_trees.get_cached_client', return_value=trace_client),
+            patch.object(TraceClient, 'create_run', side_effect=lambda **span: spans.append(span)),
+            patch.object(TraceClient, 'update_run'),
+        ):
+            result = self.workflow.run_sql('List contract values and dates.')
+
+        self.assertEqual(result['outcome'], 'answer')
+        record = self.saved(result)
+        self.assertEqual(record['tracing'], 'requested')
+        request_id = UUID(record['request_id'])
+        roots = {span['id'] for span in spans if span.get('parent_run_id') is None}
+        self.assertEqual(roots, {request_id})
+        llm_spans = [span for span in spans if span['run_type'] == 'llm']
+        self.assertEqual(len(llm_spans), 2)
+        self.assertEqual({span['id'] for span in llm_spans}, {UUID(a['attempt_id']) for a in record['attempts']})
+        by_id = {span['id']: span for span in spans}
+        for span in llm_spans:
+            self.assertEqual(by_id[span['parent_run_id']]['parent_run_id'], request_id)
+
+    def saved(self, result):
+        self.assertIsNone(result['record_error'])
+        path = Path(result['run_record_path'])
+        self.assertEqual(path.stem, result['request_id'])
+        return json.loads(path.read_text(encoding='utf-8'))
