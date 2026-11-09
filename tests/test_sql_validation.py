@@ -61,6 +61,10 @@ class SqlValidationTests(unittest.TestCase):
             with self.subTest(sql=sql):
                 self.assertEqual(validate_sql(sql), 'invalid_sql')
 
+    def test_rejects_empty_statement_before_a_read(self):
+        self.assertEqual(validate_sql('; SELECT 1'), 'prohibited')
+        self.assertEqual(validate_sql('/* comment ; */ SELECT 1; -- trailing comment'), 'valid')
+
     def test_checks_operators_used_by_subqueries(self):
         self.assertEqual(validate_sql('SELECT 1 WHERE 1 = ANY (SELECT 1)'), 'valid')
         self.assertEqual(validate_sql('SELECT 1 WHERE 1 OPERATOR(public.=) ANY (SELECT 1)'), 'prohibited')
