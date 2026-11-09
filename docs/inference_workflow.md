@@ -1,6 +1,8 @@
 # Inference Workflow
 
-Conduit summarizes selected documents and answers standalone SQL questions. LangChain calls the local model, LangGraph controls the steps, and LangSmith exposes their execution for inspection.
+Conduit serves selected-document summaries and standalone SQL through separate LangGraph entry points.
+FastAPI calls the same functions available to local callers. LangChain calls the local model, and
+LangSmith exposes the graph, node, and model spans for inspection.
 
 ## LangGraph Workflows
 

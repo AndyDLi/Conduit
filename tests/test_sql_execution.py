@@ -42,6 +42,11 @@ class ReaderProvisioningTests(ReaderDatabase):
             with connection.transaction():
                 self.assertEqual(connection.execute('SELECT session_user, current_user').fetchone(),
                                  (self.role, self.role))
+                attributes = connection.execute('''
+                    SELECT rolcanlogin, rolinherit, rolsuper, rolcreatedb, rolcreaterole, rolreplication, rolbypassrls
+                    FROM pg_catalog.pg_roles WHERE rolname = current_user
+                ''').fetchone()
+                self.assertEqual(attributes, (True, False, False, False, False, False, False))
                 for table in ('accounts', 'contracts', 'support_tickets'):
                     self.assertEqual(connection.execute(f'SELECT count(*) FROM public.{table}').fetchone(), (0,))
 
@@ -157,11 +162,11 @@ class SqlExecutionTests(ReaderDatabase):
                    current_setting('lock_timeout')
         """
         with reader.connect_reader() as connection:
+            self.enterContext(patch.object(sql_execution, 'connect_reader', return_value=nullcontext(connection)))
             with connection.transaction():
                 before = connection.execute(probe).fetchone()
             with patch.object(sql_execution, 'validate_sql', return_value='valid'):
-                with patch.object(sql_execution, 'connect_reader', return_value=nullcontext(connection)):
-                    observed = sql_execution.execute_sql(probe)
+                observed = sql_execution.execute_sql(probe)
             self.assertEqual(observed['rows'], [('on', 'pg_catalog, pg_temp', 'on', '2s', '1s')])
 
             for candidate, state, reason in ((read, '55P03', 'lock_unavailable'),
@@ -169,13 +174,11 @@ class SqlExecutionTests(ReaderDatabase):
                 with self.subTest(state=state), self.db.transaction():
                     if state == '55P03':
                         self.db.execute('LOCK TABLE public.accounts IN ACCESS EXCLUSIVE MODE')
-                    with patch.object(sql_execution, 'connect_reader', return_value=nullcontext(connection)):
-                        result = sql_execution.execute_sql(candidate)
+                    result = sql_execution.execute_sql(candidate)
                     self.assertEqual((result['outcome'], result['reason'], result['sqlstate']),
                                      ('failure', reason, state))
                     self.assertEqual(connection.info.transaction_status, TransactionStatus.IDLE)
                 with connection.transaction():
                     self.assertEqual(connection.execute(probe).fetchone(), before)
                     self.assertEqual(connection.execute('SELECT name FROM pg_catalog.pg_cursors').fetchall(), [])
-                with patch.object(sql_execution, 'connect_reader', return_value=nullcontext(connection)):
-                    self.assertEqual(sql_execution.execute_sql(read)['rows'], [(101,)])
+                self.assertEqual(sql_execution.execute_sql(read)['rows'], [(101,)])

@@ -89,6 +89,7 @@ class SqlWorkflowTests(unittest.TestCase):
         ):
             with self.subTest(reason=reason, sql=sql):
                 self.invoke.reset_mock()
+                self.connect.reset_mock()
                 self.invoke.return_value = self.candidate(sql)
 
                 result = self.workflow.run_sql('Show support ticket information.')
@@ -105,6 +106,7 @@ class SqlWorkflowTests(unittest.TestCase):
         ):
             with self.subTest(outcome=outcome):
                 self.invoke.reset_mock()
+                self.connect.reset_mock()
                 self.invoke.return_value = response
 
                 result = self.workflow.run_sql('Which accounts have annual contracts over $50,000?')
@@ -160,6 +162,7 @@ class SqlWorkflowTests(unittest.TestCase):
         ):
             with self.subTest(reply=reply):
                 self.invoke.reset_mock()
+                self.connect.reset_mock()
                 self.invoke.return_value = self.completion({'clarification': reply})
 
                 result = self.workflow.run_sql('Which customers have annual contracts above $35,000?')
@@ -179,6 +182,8 @@ class SqlWorkflowTests(unittest.TestCase):
             ({'question': 'é' * 2000}, 'prompt_too_long'),
         ):
             with self.subTest(reason=reason):
+                self.invoke.reset_mock()
+                self.connect.reset_mock()
                 result = self.workflow.run_sql(**inputs)
 
                 self.assertEqual((result['outcome'], result['reason']), ('rejected', reason))

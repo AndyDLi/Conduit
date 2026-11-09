@@ -1,20 +1,18 @@
 """Run a standalone SQL request through LangGraph."""
 
-from json import JSONDecodeError
 from typing import TypedDict
 from uuid import UUID
 
-from httpx import HTTPError
 from langchain_ollama import ChatOllama
 from langgraph.graph import END, START, StateGraph
 from langsmith import tracing_context
-from ollama import ResponseError
-from pydantic import TypeAdapter, ValidationError
 
-from .model import RUN_DIRECTORY, InvalidModelResponse, get_tracing_mode
+from .model import RUN_DIRECTORY, get_tracing_mode
 from .run_record import RunRecord
 from .seed.generate import REFERENCE_DATE
 from .sql_candidate import (
+    INVALID_SQL_MODEL_RESPONSE,
+    SQL_MODEL_TRANSPORT_ERRORS,
     SqlCandidate,
     SqlClarification,
     SqlPromptTooLong,
@@ -28,7 +26,6 @@ REPAIR_HINTS = {
     '42703': 'PostgreSQL could not resolve a column. Check column names and aliases.',
     '42803': 'PostgreSQL rejected the grouping. Check which columns need grouping or aggregation.',
 }
-SQL_RESULT_JSON = TypeAdapter(dict)
 
 
 class SqlState(TypedDict, total=False):
@@ -60,9 +57,9 @@ def build_sql_graph(model: ChatOllama, record: RunRecord):
     def generate(prompt: str) -> dict:
         try:
             response = generate_sql_candidate(prompt, model, record)
-        except (InvalidModelResponse, ValidationError, JSONDecodeError, UnicodeDecodeError, TypeError) as error:
+        except INVALID_SQL_MODEL_RESPONSE as error:
             return model_failure('invalid_model_response', error)
-        except (HTTPError, ConnectionError, ResponseError) as error:
+        except SQL_MODEL_TRANSPORT_ERRORS as error:
             return model_failure(type(error).__name__, error)
 
         if isinstance(response, SqlClarification):
@@ -156,11 +153,6 @@ def run_sql(
         raise
     finally:
         record.finish(failure, error_type=model_error)
-        record.data['result'] = SQL_RESULT_JSON.dump_python(result, mode='json')
-        path, record_error = None, None
-        try:
-            path = str(record.save(RUN_DIRECTORY))
-        except OSError:
-            record_error = 'save_failed'
+        saved_result = record.save_result(RUN_DIRECTORY, result)
 
-    return dict(result, request_id=request_id, run_record_path=path, record_error=record_error)
+    return saved_result

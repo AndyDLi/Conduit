@@ -52,9 +52,8 @@ class SqlCandidateTests(unittest.TestCase):
         from conduit import sql_candidate
 
         self.sql_candidate = sql_candidate
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.enterContext(patch.object(sql_candidate, 'RUN_DIRECTORY', Path(directory.name)))
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.object(sql_candidate, 'RUN_DIRECTORY', Path(directory)))
         self.enterContext(patch.dict(os.environ, LANGSMITH_TRACING='false', LANGSMITH_API_KEY=''))
         self.enterContext(patch('socket.socket.connect', side_effect=AssertionError('Unexpected network access.')))
         self.requests = []

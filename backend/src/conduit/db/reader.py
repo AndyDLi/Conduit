@@ -7,10 +7,10 @@ import psycopg
 from psycopg import sql
 from psycopg.pq import TransactionStatus
 
+from . import READ_TABLES
 from .connection import connect
 
 READER_ROLE = 'conduit_reader'
-READ_TABLES = ('accounts', 'contracts', 'support_tickets')
 
 
 def _reader_password() -> str:
@@ -75,10 +75,9 @@ def provision_reader(connection: psycopg.Connection, password: str) -> None:
 
         verifier = connection.pgconn.encrypt_password(password.encode(), READER_ROLE.encode(), b'scram-sha-256')
         try:
-            connection.execute(sql.SQL(
-                'CREATE ROLE {} LOGIN NOSUPERUSER NOINHERIT NOCREATEDB NOCREATEROLE '
-                'NOREPLICATION NOBYPASSRLS PASSWORD {}'
-            ).format(role, sql.Literal(verifier.decode('ascii'))))
+            connection.execute(sql.SQL('CREATE ROLE {} LOGIN NOINHERIT PASSWORD {}').format(
+                role, sql.Literal(verifier.decode('ascii')),
+            ))
         except psycopg.errors.DuplicateObject:
             raise RuntimeError('The reader role already exists. Review it before provisioning again.') from None
 

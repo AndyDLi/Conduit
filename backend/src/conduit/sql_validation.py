@@ -5,8 +5,9 @@ from typing import Literal
 from pglast import ast, parse_sql
 from pglast.parser import ParseError
 
+from .db import READ_TABLES
+
 MAX_SQL_BYTES = 8192
-ALLOWED_RELATIONS = {'accounts', 'contracts', 'support_tickets'}
 ALLOWED_QUALIFIED_COLUMNS = {
     'account_id', 'name', 'industry',
     'contract_id', 'annual_value_usd', 'start_date', 'end_date', 'renewal_date',
@@ -72,7 +73,7 @@ def _is_read(node: object, visible_ctes: frozenset[str]) -> bool:
         if node.schemaname is None:
             if node.relname not in visible_ctes:
                 return False
-        elif node.schemaname != 'public' or node.relname not in ALLOWED_RELATIONS:
+        elif node.schemaname != 'public' or node.relname not in READ_TABLES:
             return False
     elif isinstance(node, ast.ColumnRef):
         # PostgreSQL can treat an unknown qualified column as a function on the row.

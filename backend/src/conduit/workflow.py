@@ -210,13 +210,8 @@ def run_summary(
     finally:
         # finish the run record with the outcome and store the result
         record.finish(failure)
-        record.data['result'] = result.copy()
-        path, record_error = None, None
-        try:
-            path = str(record.save(RUN_DIRECTORY))
-        except OSError:
-            record_error = 'save_failed'
-    return dict(result, request_id=request_id, run_record_path=path, record_error=record_error)
+        saved_result = record.save_result(RUN_DIRECTORY, result)
+    return saved_result
 
 
 def main() -> int:

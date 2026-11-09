@@ -6,6 +6,10 @@ from pathlib import Path
 from time import perf_counter
 from uuid import uuid4
 
+from pydantic import TypeAdapter
+
+RESULT_JSON = TypeAdapter(dict)
+
 SETTINGS_FIELDS = (
     'model', 'num_ctx', 'num_predict', 'temperature', 'seed', 'top_p', 'top_k',
     'repeat_penalty', 'keep_alive', 'reasoning', 'disable_streaming', 'cache', 'format',
@@ -50,6 +54,15 @@ class RunRecord:
             self.data['request_seconds'] = perf_counter() - self._started
             self.data['error'] = type(error).__name__ if error is not None else error_type
             self.data['outcome'] = 'success' if self.data['error'] is None else 'failure'
+
+    def save_result(self, directory: Path, result: dict) -> dict:
+        self.data['result'] = RESULT_JSON.dump_python(result, mode='json')
+        path, record_error = None, None
+        try:
+            path = str(self.save(directory))
+        except OSError:
+            record_error = 'save_failed'
+        return dict(result, request_id=self.data['request_id'], run_record_path=path, record_error=record_error)
 
     def save(self, directory: Path) -> Path:
         if self.data['outcome'] is None:

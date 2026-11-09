@@ -15,6 +15,14 @@ from .seed.generate import REFERENCE_DATE, TIMEZONE
 
 MAX_SQL_INITIAL_PROMPT_BYTES = 4608
 SQL_READ_TIMEOUT = 240
+INVALID_SQL_MODEL_RESPONSE = (
+    InvalidModelResponse,
+    ValidationError,
+    json.JSONDecodeError,
+    UnicodeDecodeError,
+    TypeError,
+)
+SQL_MODEL_TRANSPORT_ERRORS = (HTTPError, ConnectionError, ResponseError)
 
 NonblankText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
@@ -210,20 +218,14 @@ def run_sql_candidate(
             # generate a SQL candidate or clarification from the model
             try:
                 response = generate_sql_candidate(prompt, prepared, record)
-            except (
-                InvalidModelResponse,
-                ValidationError,
-                json.JSONDecodeError,
-                UnicodeDecodeError,
-                TypeError,
-            ) as error:
+            except INVALID_SQL_MODEL_RESPONSE as error:
                 failure = error
                 result = {'outcome': 'failure', 'reason': 'invalid_model_response'}
             else:
                 outcome = 'candidate' if isinstance(response, SqlCandidate) else 'clarification'
                 result = dict(outcome=outcome, sql=None, row_meaning=None, clarification=None)
                 result.update(response.model_dump(mode='json'))
-    except (HTTPError, ConnectionError, ResponseError) as error:
+    except SQL_MODEL_TRANSPORT_ERRORS as error:
         failure = error
         result = {'outcome': 'failure', 'reason': type(error).__name__}
     except BaseException as error:
@@ -233,10 +235,5 @@ def run_sql_candidate(
     finally:
         # record the result and any failure, and attempt to save the run record
         record.finish(failure)
-        record.data['result'] = result.copy()
-        path, record_error = None, None
-        try:
-            path = str(record.save(RUN_DIRECTORY))
-        except OSError:
-            record_error = 'save_failed'
-    return dict(result, request_id=record.data['request_id'], run_record_path=path, record_error=record_error)
+        saved_result = record.save_result(RUN_DIRECTORY, result)
+    return saved_result

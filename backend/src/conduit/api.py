@@ -15,8 +15,9 @@ from pglast.stream import RawStream
 from pglast.visitors import Visitor
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from .run_record import RESULT_JSON
 from .seed.generate import REFERENCE_DATE
-from .sql_workflow import SQL_RESULT_JSON, run_sql
+from .sql_workflow import run_sql
 from .workflow import run_summary
 
 app = FastAPI(title='Conduit')
@@ -116,7 +117,7 @@ def _serve(workflow: str, run: Callable[..., dict], body: SqlRequest) -> JSONRes
                 excerpts(parse_sql(result['sql']))
                 payload['interpreted_filters'] = excerpts.filters
                 payload['explanation'] = _sql_explanation(result)
-                payload = SQL_RESULT_JSON.dump_python(payload, mode='json')
+                payload = RESULT_JSON.dump_python(payload, mode='json')
         return JSONResponse(payload, status_code=OUTCOME_STATUS.get(result['outcome'], 200))
     except Exception as error:
         logger.error('Unexpected %s workflow error (%s).', workflow, type(error).__name__)
