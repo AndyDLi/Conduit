@@ -1,4 +1,5 @@
-"""Keep local evidence for a request without depending on hosted tracing."""
+"""Track local execution metadata, model configuration parameters, multi-attempt prompt histories,
+performance durations, and error states for a workflow request as a JSON file."""
 
 from datetime import datetime, timezone
 import json
@@ -18,6 +19,7 @@ SETTINGS_FIELDS = (
 
 class RunRecord:
     def __init__(self, workflow: str):
+        # start a high-precision timer to measure total execution time and set up the initial RunRecord
         self._started = perf_counter()
         self.data = {
             'request_id': str(uuid4()),
@@ -35,7 +37,7 @@ class RunRecord:
         if self.data['outcome'] is not None:
             raise RuntimeError('Cannot reuse a finished request record.')
         
-        # a request can have multiple attempts but another cannot be started after the request is finished
+        # create a sub-record attempt with the relevant information and append it to the attempts list
         attempt = {
             'attempt_id': str(uuid4()),
             'prompt': prompt,
@@ -50,12 +52,14 @@ class RunRecord:
         return attempt
 
     def finish(self, error: BaseException | None = None, *, error_type: str | None = None):
-        if self.data['outcome'] is None:
+        # finalize the RunRecord with the total request duration, error type, and outcome status
+        if self.data['outcome'] is None: # the request record can only be finalized once
             self.data['request_seconds'] = perf_counter() - self._started
             self.data['error'] = type(error).__name__ if error is not None else error_type
             self.data['outcome'] = 'success' if self.data['error'] is None else 'failure'
 
     def save_result(self, directory: Path, result: dict) -> dict:
+        # inject the workflow's final result dictionary into the RunRecord
         self.data['result'] = RESULT_JSON.dump_python(result, mode='json')
         path, record_error = None, None
         try:
@@ -65,6 +69,7 @@ class RunRecord:
         return dict(result, request_id=self.data['request_id'], run_record_path=path, record_error=record_error)
 
     def save(self, directory: Path) -> Path:
+        # write the RunRecord to a JSON file in the specified directory
         if self.data['outcome'] is None:
             raise RuntimeError('Only a finished request record can be saved.')
         directory = Path(directory)

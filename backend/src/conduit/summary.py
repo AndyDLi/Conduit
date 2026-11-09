@@ -43,6 +43,8 @@ def build_prompt(question: str, document: dict, passages: list[dict], reference_
         'document': {key: document[key] for key in ('account_id', 'document_id', 'title', 'source_date')},
         'passages': [{'citation_id': item['citation_id'], 'text': item['text']} for item in passages],
     }
+    
+    # build the prompt with instructions, complete detailed examples, and the actual request data 
     return (
         'Summarize ACTUAL REQUEST only. Keep facts, unknowns, conflicts, source wording and action timing. '
         'Preserve recommendation wording. Cite only passages whose text supports the attached claim. '
@@ -101,6 +103,7 @@ def build_prompt(question: str, document: dict, passages: list[dict], reference_
 
 
 def parse_summary(text: str, passages: list[dict]) -> dict:
+    # validate the returned JSON against the Summary model
     summary = Summary.model_validate_json(text)
     allowed = {item['citation_id'] for item in passages}
 

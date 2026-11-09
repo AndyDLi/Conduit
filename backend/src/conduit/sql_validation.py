@@ -1,4 +1,5 @@
-"""Check generated SQL structure without connecting to PostgreSQL."""
+"""Inspect the Abstract Syntax Tree of the SQL to ensure it is read-only, uses only
+approved tables and columns, and contains no malicious or prohibited operations."""
 
 from typing import Literal
 
@@ -41,6 +42,8 @@ READ_NODES = {
 def _is_catalog_name(parts: tuple[ast.String, ...] | None, allowed: set[str]) -> bool:
     if not parts:
         return False
+    
+    # ensures that any prefix is either empty or explicitly the safe pg_catalog schema
     names = tuple(part.sval for part in parts)
     return names[:-1] in ((), ('pg_catalog',)) and names[-1] in allowed
 
@@ -82,12 +85,15 @@ def _is_read(node: object, visible_ctes: frozenset[str]) -> bool:
             if isinstance(column, ast.String) and column.sval not in ALLOWED_QUALIFIED_COLUMNS:
                 return False
     elif isinstance(node, ast.FuncCall):
+        # checks for valid function calls
         if not _is_catalog_name(node.funcname, ALLOWED_FUNCTIONS):
             return False
     elif isinstance(node, ast.TypeName):
+        # checks for valid type casts
         if node.setof or node.pct_type or node.arrayBounds or not _is_catalog_name(node.names, ALLOWED_CAST_TYPES):
             return False
     elif isinstance(node, ast.A_Expr):
+        # checks for valid operators
         if not _is_catalog_name(node.name, ALLOWED_OPERATORS):
             return False
     elif isinstance(node, ast.SubLink):

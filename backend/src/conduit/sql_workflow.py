@@ -1,4 +1,4 @@
-"""Run a standalone SQL request through LangGraph."""
+"""Orchestrate SQL generation, execution, and self-repair using LangGraph and LangChain Ollama."""
 
 from typing import TypedDict
 from uuid import UUID
@@ -56,23 +56,26 @@ def build_sql_graph(model: ChatOllama, record: RunRecord):
 
     def generate(prompt: str) -> dict:
         try:
+            # prompts the LLM to generate a SQL candidate
             response = generate_sql_candidate(prompt, model, record)
         except INVALID_SQL_MODEL_RESPONSE as error:
             return model_failure('invalid_model_response', error)
         except SQL_MODEL_TRANSPORT_ERRORS as error:
             return model_failure(type(error).__name__, error)
-
+        
+        # return either a clarification request or the generated SQL candidate
         if isinstance(response, SqlClarification):
             return {'result': dict(workflow='sql', outcome='clarification', clarification=response.clarification)}
         return {'candidate': response, 'result': None}
 
     def execute(state: SqlState, *, repaired: bool = False) -> dict:
+        # runs the generated SQL against the database and records the outcome
         candidate = state['candidate']
         result = execute_sql(candidate.sql)
         record.data['attempts'][-1]['sql_execution'] = {
             key: result[key] for key in ('outcome', 'reason', 'sqlstate', 'execution_seconds') if key in result
         }
-
+        
         if result['outcome'] == 'success':
             result.update(
                 outcome='answer',
@@ -86,6 +89,7 @@ def build_sql_graph(model: ChatOllama, record: RunRecord):
         return {'result': dict(result, workflow='sql')}
 
     def repair(state: SqlState) -> dict:
+        # re-prompts the LLM to generate a repaired SQl candidate based on the failed SQL and a repair hint
         first = state['result']
         try:
             prompt = build_sql_prompt(
@@ -100,13 +104,20 @@ def build_sql_graph(model: ChatOllama, record: RunRecord):
 
     def after_generation(state: SqlState) -> str:
         return 'execute' if state['result'] is None else 'end'
-
+    
+    # build the state graph for the SQL workflow
     graph = StateGraph(SqlState)
+    
+    # add nodes for generating SQL, executing it, repairing it, and executing the repaired SQL
     graph.add_node('generate_sql', lambda state: generate(state['prompt']))
     graph.add_node('execute_sql', execute)
     graph.add_node('repair_sql', repair)
     graph.add_node('execute_repaired_sql', lambda state: execute(state, repaired=True))
+    
+    # start at the generate_sql node
     graph.add_edge(START, 'generate_sql')
+    
+    # add conditional edges based on the state after generating SQL, executing it, and repairing it
     graph.add_conditional_edges('generate_sql', after_generation, {'end': END, 'execute': 'execute_sql'})
     graph.add_conditional_edges(
         'execute_sql',
@@ -114,7 +125,11 @@ def build_sql_graph(model: ChatOllama, record: RunRecord):
         {'end': END, 'repair': 'repair_sql'},
     )
     graph.add_conditional_edges('repair_sql', after_generation, {'end': END, 'execute': 'execute_repaired_sql'})
+    
+    # link the execute_repaired_sql node to the end of the graph
     graph.add_edge('execute_repaired_sql', END)
+    
+    # compile the graph into an executable workflow
     return graph.compile(name='sql')
 
 
@@ -138,10 +153,13 @@ def run_sql(
         except ValueError:
             pass
         else:
+            # create the initial SQL state and record the prompt and tracing mode
             state = SqlState(question=question, account_id=account_id, reference_date=reference_date)
             record.data['input'] = state.copy()
             state['prompt'] = prompt
             record.data['tracing'] = get_tracing_mode()
+            
+            # invoke the SQL workflow graph with tracing enabled if requested
             with tracing_context(enabled=record.data['tracing'] == 'requested'):
                 config = {'run_id': UUID(request_id), 'metadata': {'request_id': request_id}}
                 final_state = build_sql_graph(create_sql_model(model), record).invoke(state, config=config)
@@ -152,6 +170,7 @@ def run_sql(
         result = dict(workflow='sql', outcome='failure', reason='unexpected_error')
         raise
     finally:
+        # record the final result and any failure information
         record.finish(failure, error_type=model_error)
         saved_result = record.save_result(RUN_DIRECTORY, result)
 

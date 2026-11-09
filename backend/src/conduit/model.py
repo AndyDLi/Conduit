@@ -1,4 +1,4 @@
-"""Call the approved local generation model through LangChain."""
+"""Invoke, configure, and validate the local Ollama LLM using LangChain."""
 
 import os
 from pathlib import Path
@@ -30,6 +30,7 @@ class InvalidModelResponse(ValueError):
 
 
 def create_model(*, read_timeout: float = 120) -> ChatOllama:
+    # instantiate and configure the deterministic local ChatOllama model without reasoning or streaming
     return ChatOllama(
         model=MODEL,
         base_url='http://127.0.0.1:11434',
@@ -58,6 +59,7 @@ def get_tracing_mode() -> str:
 def flush_traces() -> None:
     if get_tracing_mode() == 'requested':
         try:
+            # safely flushes pending telemetry traces to LangSmith
             get_client().flush(timeout=3)
         except LangSmithError:
             warnings.warn('LangSmith trace delivery failed. Local inference was not repeated.', stacklevel=2)
@@ -75,7 +77,6 @@ def call_model(
     if len(prompt.encode('utf-8')) > max_prompt_bytes:
         raise ValueError(f'Prompt exceeds the {max_prompt_bytes}-byte input limit. Nothing was truncated.')
 
-    # warn if tracing is requested but no API key is set: default to running locally without tracing
     trace_mode = get_tracing_mode()
     tracing = trace_mode == 'requested'
     if trace_mode == 'missing_key':
@@ -146,6 +147,7 @@ def main() -> int:
     record = RunRecord('model-smoke')
     status = 1
     try:
+        # call the model with a smoke prompt to verify local inference is working
         response = call_model(native, SMOKE_PROMPT, record=record)
         record.finish()
         print(response.model_dump_json())

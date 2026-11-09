@@ -1,4 +1,4 @@
-"""Run one validated read through the restricted PostgreSQL login."""
+"""Safely execute a single, pre-validated SQl query against a read-only least-privileged PostgreSQL connection."""
 
 from time import monotonic
 
@@ -17,7 +17,8 @@ def _read_query(connection: psycopg.Connection, sql: str) -> dict:
         connection.execute('SET LOCAL standard_conforming_strings = on')
         connection.execute("SET LOCAL statement_timeout = '2s'")
         connection.execute("SET LOCAL lock_timeout = '1s'")
-
+        
+        # fetch the query results with a scrollable cursor to avoid loading all rows into memory at once
         with connection.cursor('conduit_result', scrollable=False) as cursor:
             cursor.execute(sql)
             rows = cursor.fetchmany(MAX_RESULT_ROWS + 1)

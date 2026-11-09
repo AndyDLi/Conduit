@@ -1,4 +1,5 @@
-"""Load selected document evidence for the summary workflow."""
+"""Implement an automated, structured document-summarization
+workflow using Langgraph, LangChain and Ollama, and PostgreSQL."""
 
 import argparse
 from datetime import date
@@ -39,8 +40,15 @@ class _DocumentConnectionError(RuntimeError):
 
 
 def _terminal_result(outcome: str, reason: str) -> dict:
-    return {'result': {'workflow': 'summary', 'outcome': outcome, 'reason': reason,
-                       'summary': None, 'sources': []}}
+    return {
+        'result': {
+            'workflow': 'summary',
+            'outcome': outcome,
+            'reason': reason,
+            'summary': None,
+            'sources': []
+        }
+    }
 
 
 def load_document(state: dict) -> dict:
@@ -57,24 +65,27 @@ def load_document(state: dict) -> dict:
         raise _DocumentConnectionError(str(error)) from error
     with connection:
         with connection.transaction():
+            # open a read-only transaction with a short timeout
             connection.execute('SET TRANSACTION READ ONLY')
             connection.execute("SET LOCAL statement_timeout = '2s'")
             connection.execute("SET LOCAL lock_timeout = '2s'")
-
+            
+            # ensure the document header exists and is associated with the expected account_id and reference_date
             header = connection.execute(
                 'SELECT account_id, title, source_date FROM public.documents WHERE document_id = %s',
                 (document_id,),
             ).fetchone()
             if header is None:
                 return _terminal_result('insufficient_evidence', 'document_not_available')
-
+            
+            # unpack the document header and verify the account_id and source_date against the reference_date
             account_id, title, source_date = header
             if state.get('account_id') not in (None, account_id):
                 return _terminal_result('clarification', 'account_document_conflict')
             if source_date > reference_date:
                 return _terminal_result('insufficient_evidence', 'document_not_available')
 
-            # load the passages for the document
+            # fetch all associated text passages ordered by number
             rows = connection.execute("""
                 SELECT p.passage_number, p.text
                 FROM public.document_passages AS p
@@ -88,9 +99,13 @@ def load_document(state: dict) -> dict:
     if len('\n\n'.join(text for _, text in rows)) > MAX_CHARACTERS:
         return _terminal_result('rejected', 'document_too_long')
 
-    # prepare the document and passages for the summary workflow
-    document = {'document_id': document_id, 'account_id': account_id,
-                'title': title, 'source_date': source_date.isoformat()}
+    # structure the document and passages with unique citation IDs
+    document = {
+        'document_id': document_id,
+        'account_id': account_id,
+        'title': title,
+        'source_date': source_date.isoformat()
+    }
     passages = [dict(document, citation_id=f'{document_id}:p{number}', text=text) for number, text in rows]
     return {'account_id': account_id, 'document': document, 'passages': passages}
 
@@ -109,8 +124,10 @@ class SummaryState(TypedDict, total=False):
 
 def build_summary_graph(model: ChatOllama, record: RunRecord):
     def load(state: SummaryState) -> dict:
+        # load the document and passages from the database
         loaded = load_document(state)
         if 'result' not in loaded:
+            # construct the prompt
             prompt = build_prompt(state['question'], loaded['document'], loaded['passages'], state['reference_date'])
             if len(prompt.encode('utf-8')) > MAX_SUMMARY_PROMPT_BYTES:
                 return _terminal_result('rejected', 'prompt_too_long')
@@ -118,17 +135,25 @@ def build_summary_graph(model: ChatOllama, record: RunRecord):
         return loaded
 
     def generate(state: SummaryState) -> dict:
+        # calls the LLM to generate the text summary based on the prompt
         response = call_model(model, state['prompt'], record=record, max_prompt_bytes=MAX_SUMMARY_PROMPT_BYTES)
         return {'response_text': response.content}
 
     def validate(state: SummaryState) -> dict:
+        # parse the summary, identify the cited passages, and return the structured result
         summary = parse_summary(state['response_text'], state['passages'])
         cited = {citation for group in summary.values() for item in group for citation in item['citations']}
-        return {'result': {
-            'workflow': 'summary', 'outcome': 'answer', 'account_id': state['account_id'],
-            'document_id': state['document_id'], 'reference_date': state['reference_date'],
-            'summary': summary, 'sources': [item for item in state['passages'] if item['citation_id'] in cited],
-        }}
+        return {
+            'result': {
+                'workflow': 'summary',
+                'outcome': 'answer',
+                'account_id': state['account_id'],
+                'document_id': state['document_id'],
+                'reference_date': state['reference_date'],
+                'summary': summary,
+                'sources': [item for item in state['passages'] if item['citation_id'] in cited],
+            }
+        }
     
     # build the state graph writing to a shared SummaryState
     graph = StateGraph(SummaryState)
@@ -154,6 +179,7 @@ def build_summary_graph(model: ChatOllama, record: RunRecord):
 
 
 def create_summary_model(model: ChatOllama | None = None) -> ChatOllama:
+    """Configure Ollama with a token generation limit and structured JSON schema enforcement."""
     base = model if model is not None else create_model(read_timeout=SUMMARY_READ_TIMEOUT)
     return base.model_copy(update={'num_predict': 768, 'format': Summary.model_json_schema()})
 

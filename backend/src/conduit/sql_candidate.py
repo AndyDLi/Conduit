@@ -1,4 +1,4 @@
-"""Ground a question and generate one SQL candidate or clarification."""
+"""Ground a user's question and generate one SQL candidate or clarification from the model."""
 
 from datetime import date
 import json
@@ -66,7 +66,7 @@ def build_sql_prompt(
     as_of = date.fromisoformat(reference_date) if isinstance(reference_date, str) else None
     if as_of is None or as_of.isoformat() != reference_date:
         raise ValueError('Reference date must use YYYY-MM-DD.')
-
+    
     request = {
         'question': question,
         'account_id': account_id,
@@ -154,8 +154,10 @@ def build_sql_prompt(
 
 
 def generate_sql_candidate(prompt: str, model: ChatOllama, record: RunRecord) -> SqlCandidate | SqlClarification:
+    # generate a SQL candidate or clarification from the model and validate the response
     response = call_model(model, prompt, record=record, max_prompt_bytes=MAX_SQL_INITIAL_PROMPT_BYTES)
     candidate = SQL_RESPONSE.validate_json(response.content)
+    
     if isinstance(candidate, SqlClarification):
         text = candidate.clarification.casefold().replace('’', "'")
         if '?' in text:

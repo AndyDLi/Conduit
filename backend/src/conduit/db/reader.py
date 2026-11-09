@@ -1,4 +1,4 @@
-"""Provision and open the restricted login for generated SQL."""
+"""Provision a least-privilege read-only database role for executing generated SQL queries safely."""
 
 import os
 import sys
@@ -21,16 +21,18 @@ def _reader_password() -> str:
 
 
 def connect_reader() -> psycopg.Connection:
+    # provide a dedicated connection method
     return psycopg.connect(
-        user=READER_ROLE,
+        user=READER_ROLE,               # conduit_reader role
         password=_reader_password(),
-        require_auth='scram-sha-256',
+        require_auth='scram-sha-256',   # require SCRAM-SHA-256 authentication
         connect_timeout=5,
         application_name='conduit_sql',
     )
 
 
 def _check_reader_privileges(connection: psycopg.Connection) -> None:
+    # query PostgreSQl system catalogs to inspect the exact permissions granted to conduit_reader
     unexpected = connection.execute("""
         SELECT has_database_privilege(%(role)s, current_database(), 'TEMP, CREATE')
             OR EXISTS (SELECT FROM pg_namespace WHERE has_schema_privilege(%(role)s, oid, 'CREATE'))
@@ -47,6 +49,8 @@ def _check_reader_privileges(connection: psycopg.Connection) -> None:
                   )
             )
     """, {'role': READER_ROLE, 'tables': list(READ_TABLES)}).fetchone()[0]
+    
+    # verify the reader does not have database creation, schema creation, or write privileges
     if unexpected:
         raise RuntimeError('The reader has unexpected effective privileges. Review existing grants.')
 
@@ -65,6 +69,8 @@ def provision_reader(connection: psycopg.Connection, password: str) -> None:
         connection.execute('SET LOCAL search_path = pg_catalog, pg_temp')
         connection.execute("SET LOCAL lock_timeout = '5s'")
         connection.execute("SET LOCAL statement_timeout = '15s'")
+        
+        # verify all expected read tables exist and are plain tables without inheritance
         plain_tables = connection.execute("""
             SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
             WHERE n.nspname = 'public' AND c.relname = ANY(%s) AND c.relkind = 'r'
@@ -72,7 +78,8 @@ def provision_reader(connection: psycopg.Connection, password: str) -> None:
         """, (list(READ_TABLES),)).fetchall()
         if {row[0] for row in plain_tables} != set(READ_TABLES):
             raise RuntimeError('Reader setup requires the three approved plain tables without inheritance.')
-
+        
+        # securely provision the conduit_reader role with LOGIN and NOINHERIT security attributes
         verifier = connection.pgconn.encrypt_password(password.encode(), READER_ROLE.encode(), b'scram-sha-256')
         try:
             connection.execute(sql.SQL('CREATE ROLE {} LOGIN NOINHERIT PASSWORD {}').format(
@@ -80,7 +87,8 @@ def provision_reader(connection: psycopg.Connection, password: str) -> None:
             ))
         except psycopg.errors.DuplicateObject:
             raise RuntimeError('The reader role already exists. Review it before provisioning again.') from None
-
+        
+        # grant the reader role only the necessary privileges (CONNECT, USAGE, SELECT)
         connection.execute(sql.SQL('GRANT CONNECT ON DATABASE {} TO {}').format(database, role))
         connection.execute(sql.SQL('GRANT USAGE ON SCHEMA public TO {}').format(role))
         connection.execute(sql.SQL('GRANT SELECT ON TABLE {} TO {}').format(tables, role))
@@ -90,6 +98,7 @@ def provision_reader(connection: psycopg.Connection, password: str) -> None:
 
 def main() -> int:
     try:
+        # provision the reader role with the password from the environment variable
         password = _reader_password()
         with connect() as connection:
             provision_reader(connection, password)

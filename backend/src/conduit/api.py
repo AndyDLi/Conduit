@@ -1,4 +1,4 @@
-"""Serve Conduit's standalone workflows over local HTTP."""
+"""Serve Conduit's workflows over a local HTTP serve via FastAPI."""
 
 from collections.abc import Callable
 from datetime import date
@@ -20,9 +20,9 @@ from .seed.generate import REFERENCE_DATE
 from .sql_workflow import run_sql
 from .workflow import run_summary
 
-app = FastAPI(title='Conduit')
-logger = logging.getLogger('uvicorn.error')
-workflow_lock = Lock()
+app = FastAPI(title='Conduit') # initialize the FastAPI app
+logger = logging.getLogger('uvicorn.error') # initialize the logger for uvicorn error messages
+workflow_lock = Lock() # create a thread lock to ensure local LLM inference requests are managed safely
 
 SelectionId = Annotated[str, Field(max_length=64, pattern=r'^[^\x00]*$')]
 COMMON_FIELDS = ('workflow', 'outcome', 'reason', 'clarification', 'request_id', 'record_error')
@@ -60,6 +60,9 @@ class SummaryRequest(SqlRequest):
 
 
 class _FilterExcerpts(Visitor):
+    """Target WHERE, HAVING, JOIN ON, and FILTER clauses and stores a
+    filters list of dicts with the clause and its rendered expression."""
+    
     def __init__(self):
         self.filters: list[dict[str, str | None]] = []
 
@@ -87,6 +90,7 @@ class _FilterExcerpts(Visitor):
 
 
 def _sql_explanation(result: dict) -> str:
+    # return a human-readable explanation of the SQL query result, including row count and meaning
     count = len(result['rows'])
     if result['truncated']:
         description = f'Showing the first {count} rows. The query returned more.'
@@ -101,17 +105,25 @@ def _sql_explanation(result: dict) -> str:
 
 
 def _serve(workflow: str, run: Callable[..., dict], body: SqlRequest) -> JSONResponse:
+    # acquire the workflow lock to ensure that only one inference request is processed at a time
     if not workflow_lock.acquire(blocking=False):
         return JSONResponse(dict(workflow=workflow, outcome='failure', reason='inference_busy'), status_code=503)
+    
     try:
         try:
+            # run the specified workflow with the provided request body and return the result
             result = run(**body.model_dump())
         finally:
+            # release the workflow lock to allow other inference requests to be processed
             workflow_lock.release()
-
+        
+        # build the baseline telemetry payload
         payload = {field: result[field] for field in COMMON_FIELDS if field in result}
         if result['outcome'] == 'answer':
+            # add workflow-specific fields to the payload if the workflow produced an answer
             payload.update({field: result[field] for field in ANSWER_FIELDS[workflow]})
+            
+            # add additional metadata (filters and explanation) for SQl workflow results
             if workflow == 'sql':
                 excerpts = _FilterExcerpts()
                 excerpts(parse_sql(result['sql']))

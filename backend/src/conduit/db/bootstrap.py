@@ -1,4 +1,4 @@
-"""Create the project tables without changing existing storage."""
+"""Safely initialize the required database tables without modifying existing data or schema."""
 
 import json
 from pathlib import Path
@@ -14,13 +14,17 @@ TABLES = {'accounts', 'contracts', 'support_tickets', 'documents', 'document_pas
 
 
 def bootstrap(connection):
+    # ensure the connection is not actively in a transaction
     if connection.info.transaction_status != TransactionStatus.IDLE:
         raise RuntimeError('Setup requires an idle database connection.')
-
+    
     with connection.transaction():
+        # set timeouts to avoid indefinite blocking in case of locks or long-running statements
         connection.execute("SET LOCAL lock_timeout = '5s'")
         connection.execute("SET LOCAL statement_timeout = '15s'")
         connection.execute("SELECT pg_advisory_xact_lock(hashtext('conduit-bootstrap'))")
+        
+        # inspect the database's public schema for existing relations
         relations = connection.execute("""
             SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
             WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
@@ -29,11 +33,14 @@ def bootstrap(connection):
                   AND d.objid = c.oid AND d.deptype = 'e'
               )
         """).fetchall()
+        
+        # apply the schema if no tables exist, or verify that the existing tables match the expected set
         if not relations:
             connection.execute(SCHEMA_FILE.read_text(encoding='utf-8'), prepare=False)
         elif {row[0] for row in relations} != TABLES:
             raise RuntimeError('Refusing partial or unrelated existing schema objects.')
-
+        
+        # require the pgvector extension for vector search capabilities and retrieve the server version
         vector = connection.execute("SELECT extversion FROM pg_extension WHERE extname = 'vector'").fetchone()
         if vector is None:
             raise RuntimeError('The project database requires the vector extension.')
