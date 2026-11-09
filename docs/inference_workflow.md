@@ -1,8 +1,10 @@
 # Inference Workflow
 
-Conduit's implemented workflow summarizes one selected document. LangChain calls the local model, LangGraph controls the steps, and LangSmith exposes their execution for inspection.
+Conduit summarizes selected documents and answers standalone SQL questions. LangChain calls the local model, LangGraph controls the steps, and LangSmith exposes their execution for inspection.
 
-## LangGraph Workflow
+## LangGraph Workflows
+
+### Selected-document summary
 
 `SummaryState` carries the question, document/account selection, reference date, loaded evidence, prompt, response text and final result. Every request gets fresh state and a local request record.
 
@@ -18,6 +20,24 @@ flowchart LR
 
 Final outcomes are answer, clarification, insufficient_evidence, rejected or failure. The graph has no retry loop, message history or checkpoint store.
 
+### Standalone SQL
+
+`run_sql()` takes a question, an optional resolved account ID, and a reference date. The default date is the
+fixed data snapshot. The SQL graph carries this context through the initial candidate and any repair.
+[SQL workflow](../backend/src/conduit/sql_workflow.py)
+
+1. Build a bounded prompt with the approved tables, business rules, and request context. The model
+   returns one SQL candidate with its row meaning or asks for clarification.
+2. Validate the candidate against the read policy before connecting. Execute accepted SQL through the
+   restricted PostgreSQL reader. An answer includes the executed SQL, row meaning, typed rows, ordered
+   column metadata, and a truncation flag. An empty result keeps its columns and counts as an answer.
+3. Allow one repair after an undefined column or grouping error from PostgreSQL. Give the model the same
+   request context, the failed SQL, and a fixed error hint. The repair must fit the prompt cap and pass the
+   same validator and executor. The graph ends after repaired execution.
+
+Clarification, rejection, and failure are separate outcomes. SQL uses a 4,096-byte prompt cap, a
+4,096-token context, a 512-token output ceiling, and a 120-second model read timeout.
+
 ## LangChain Call
 
 [model.py](../backend/src/conduit/model.py) creates `ChatOllama` for the local `qwen3.5:4b-q4_K_M` model with thinking disabled. `call_model()` invokes it once and returns an `AIMessage` containing text, usage and runtime metadata. It rejects blank or incomplete responses and unexpected tool calls.
@@ -30,7 +50,7 @@ The summary uses a 4,096-token context, a 768-token output ceiling and a 240-sec
 
 ## LangSmith Tracing
 
-LangGraph creates graph/node spans, and LangChain creates the model span automatically. The graph root uses the local `request_id`. Its model span uses `attempt_id` beneath `generate_summary`.
+LangGraph creates graph/node spans, and LangChain creates the model span automatically. The graph root uses the local `request_id`. Each model span uses its `attempt_id` beneath `generate_summary`, `generate_sql`, or `repair_sql`.
 
 To debug a request, find its root, inspect the selected evidence and exact model prompt, then follow the model response into validation and the final outcome. A successful model span can still produce an invalid summary. Compare `usage_metadata` with Ollama's response counts and count tokens once, without adding parent-span totals. Missing usage means unknown, never zero.
 
@@ -43,3 +63,8 @@ Tracing requires explicit `LANGSMITH_TRACING=true`, a private key and the config
 `request_seconds` measures validation through the final result, excluding rendering, saving and final trace flushing. `model_seconds` brackets the invocation. Ollama durations remain separate nanosecond values.
 
 Early outcomes have zero attempts. Operational record success can include a correct clarification, so inspect `result.outcome` for the domain result. A save failure preserves the computed answer and returns an explicit record error.
+
+Each SQL attempt that reaches the executor records its outcome and any safe reason, PostgreSQL error code,
+and elapsed time. A successful repair keeps the first execution error in the same request record. Saved
+rows represent money as exact decimal strings and dates in ISO format. The Python result retains its
+Psycopg values.
