@@ -66,6 +66,7 @@ def _is_read(node: object, visible_ctes: frozenset[str]) -> bool:
                     return False
                 visible_ctes = visible_ctes | {cte.ctename}
     elif isinstance(node, ast.RangeVar):
+        # checks for valid table references
         if node.catalogname is not None:
             return False
         if node.schemaname is None:
@@ -110,6 +111,9 @@ def validate_sql(sql: str) -> Literal['valid', 'invalid_sql', 'prohibited']:
         if not statements:
             return 'invalid_sql'
         if len(statements) != 1 or not isinstance(statements[0].stmt, ast.SelectStmt):
+            return 'prohibited'
+        # A leading delimiter cannot appear after the named cursor's DECLARE clause.
+        if (statements[0].stmt_location or 0) > 0:
             return 'prohibited'
         return 'valid' if _is_read(statements[0].stmt, frozenset()) else 'prohibited'
     except ParseError:
