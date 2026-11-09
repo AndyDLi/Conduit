@@ -35,8 +35,45 @@ fixed data snapshot. The SQL graph carries this context through the initial cand
    request context, the failed SQL, and a fixed error hint. The repair must fit the prompt cap and pass the
    same validator and executor. The graph ends after repaired execution.
 
-Clarification, rejection, and failure are separate outcomes. SQL uses a 4,096-byte prompt cap, a
-4,096-token context, a 512-token output ceiling, and a 120-second model read timeout.
+Clarification, rejection, and failure are separate outcomes. When the model returns a statement
+about a threshold that explicitly compares individual contract value with total account value,
+Conduit asks which value basis to use. The run record keeps the model's raw reply.
+
+SQL uses a 4,608-byte initial prompt cap, a 4,096-byte repair cap, a 4,096-token context, a 512-token
+output ceiling, and a 240-second model read timeout per attempt.
+
+## Local HTTP Service
+
+With the existing database and Ollama services running, load the private environment and start
+Uvicorn from the repository root in WSL.
+
+```bash
+set -a
+source backend/.env
+set +a
+PYTHONPATH=backend/src .venv/bin/python -m uvicorn conduit.api:app --host 127.0.0.1 --workers 1
+```
+
+`GET /health` reports process liveness without contacting PostgreSQL or Ollama. `POST /sql`
+accepts a JSON `question`, optional `account_id`, and optional `reference_date`. `POST /summary`
+also accepts optional `document_id`. Omit it to request a document-selection clarification.
+The question must be nonblank and at most 2,000 characters. Selection IDs are strings of up to
+64 characters or null. The date uses `YYYY-MM-DD` and defaults to the 2026-10-20 snapshot in
+America/New_York.
+
+The POST responses use `outcome`. Answers, clarifications, and insufficient evidence return 200.
+Rejections return 422, and workflow failures return 500. The single local worker handles one
+workflow at a time. Overlapping POSTs return 503 with `reason` set to `inference_busy`. When a
+workflow completes, use `request_id` to find its file under `data/runs/`. `record_error` reports
+any save failure alongside the workflow outcome.
+
+SQL answers include the executed query, row meaning, account selection, reference date, and
+ordered column names with PostgreSQL type IDs. Rows are arrays in column order. Decimals use
+exact strings, dates use ISO strings, and missing values use JSON null. `interpreted_filters`
+shows clause-tagged conditions from the executed query, including conditions local to a join or
+subquery. A null expression means the SQL renderer could not reproduce that condition faithfully.
+The explanation describes the rows returned and indicates when the executor truncated the result.
+Summary answers include structured facts, concerns, and actions with their cited source passages.
 
 ## LangChain Call
 

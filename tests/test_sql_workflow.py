@@ -121,6 +121,56 @@ class SqlWorkflowTests(unittest.TestCase):
                 self.invoke.assert_called_once()
                 self.connect.assert_not_called()
 
+    def test_value_basis_statements_and_unpunctuated_questions_are_normalized(self):
+        recorded_reply = (
+            "The query asks for 'customers' with contracts above $50,000. In this schema, the atomic unit of "
+            "value is the contract (annual_value_usd). The threshold likely applies to individual contracts "
+            "rather than account totals unless specified otherwise. Additionally, 'active' status is implied "
+            "by the reference date context in previous examples, but the prompt does not explicitly state "
+            "'active'. I will assume active contracts (start_date <= ref_date < end_date) are required for "
+            "this specific request to match the pattern of 'current-customer renewals' logic seen in other "
+            "examples, as inactive contracts would likely not be considered for a customer's standing at a "
+            "specific date. If the user meant all-time contracts, they should specify 'all time'. I will "
+            "proceed with active contracts as per standard business intelligence practices for 'customer "
+            "status' queries unless 'all time' is explicitly requested."
+        )
+        fixed_question = (
+            "Should the threshold apply to each individual contract or to the account's "
+            "total active annual contract value?"
+        )
+        scope_question = 'Which account should I use?'
+        value_question = 'Should the threshold apply to individual contracts or account totals?'
+        unpunctuated = 'Do you want the threshold to apply to individual contract value or account totals'
+        identifier = 'The threshold applies to account totals. I still need the individual contract ID.'
+        account_basis = (
+            "The threshold may apply to each individual contract or the account's total active annual contract value."
+        )
+        instruction = 'Please specify whether the threshold applies to individual contract value or account totals.'
+        one_basis = 'The threshold applies to individual contracts. Please specify the account.'
+        for reply, expected in (
+            (recorded_reply, fixed_question),
+            (scope_question, scope_question),
+            (value_question, value_question),
+            (one_basis, one_basis),
+            (unpunctuated, unpunctuated + '?'),
+            ('Which account should I use.', scope_question),
+            (instruction, instruction),
+            (identifier, identifier),
+            (account_basis, fixed_question),
+        ):
+            with self.subTest(reply=reply):
+                self.invoke.reset_mock()
+                self.invoke.return_value = self.completion({'clarification': reply})
+
+                result = self.workflow.run_sql('Which customers have annual contracts above $35,000?')
+
+                self.assertEqual(result['outcome'], 'clarification')
+                self.assertEqual(result['clarification'], expected)
+                attempt, = self.saved(result)['attempts']
+                self.assertNotIn('sql_execution', attempt)
+                self.invoke.assert_called_once()
+                self.connect.assert_not_called()
+
     def test_invalid_request_and_oversized_prompt_skip_generation(self):
         for inputs, reason in (
             ({'question': ' '}, 'invalid_input'),
@@ -272,8 +322,10 @@ class SqlWorkflowTests(unittest.TestCase):
 
     def test_traced_repair_links_both_attempt_ids_to_one_request(self):
         responses = iter([BAD_COLUMN, READ])
+        timeouts = []
 
         def respond(request):
+            timeouts.append(request.extensions['timeout'])
             content = json.dumps({'sql': next(responses), 'row_meaning': ROW_MEANING})
             return httpx.Response(200, json={
                 'model': 'local-test-model', 'message': {'role': 'assistant', 'content': content},
@@ -301,6 +353,7 @@ class SqlWorkflowTests(unittest.TestCase):
             result = self.workflow.run_sql('List contract values and dates.')
 
         self.assertEqual(result['outcome'], 'answer')
+        self.assertEqual([(item['connect'], item['read']) for item in timeouts], [(3, 240), (3, 240)])
         record = self.saved(result)
         self.assertEqual(record['tracing'], 'requested')
         request_id = UUID(record['request_id'])

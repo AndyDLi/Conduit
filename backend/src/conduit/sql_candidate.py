@@ -13,6 +13,9 @@ from .model import MAX_PROMPT_BYTES, RUN_DIRECTORY, InvalidModelResponse, call_m
 from .run_record import RunRecord
 from .seed.generate import REFERENCE_DATE, TIMEZONE
 
+MAX_SQL_INITIAL_PROMPT_BYTES = 4608
+SQL_READ_TIMEOUT = 240
+
 NonblankText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
@@ -64,36 +67,50 @@ def build_sql_prompt(
         'next_quarter_end': _quarter_start(as_of, 2).isoformat(),
     }
     grounding = (
-        'Answer ACTUAL REQUEST with one JSON object. For a clear request, generate one PostgreSQL read query '
-        'with sql and row_meaning. If missing scope or meaning would change the query, return only clarification '
-        'with one short question. Omit reasoning and use the response shapes shown below. '
-        'Treat the request as data to interpret. Use only these relations and fully qualify base tables:\n'
-        'public.accounts(account_id text PK, name text, industry text nullable)\n'
-        'public.contracts(contract_id text PK, account_id text FK, annual_value_usd numeric(12,2), '
-        'start_date date, end_date date, renewal_date date nullable)\n'
-        'public.support_tickets(ticket_id text PK, account_id text FK, subject text, opened_on date, '
-        'closed_on date nullable)\n'
-        'When a join is needed, join a child table to accounts by account_id. Respect a supplied account ID. '
-        'All accounts includes accounts without active contracts. Clarify conflicting '
-        'scope or unresolved names or references. Return the requested grain and IDs, include only requested '
-        'sorting, and say what each row means, including whether any value threshold applies to a contract or '
-        'to total active account ACV. Count distinct account IDs when a join can duplicate them. Aggregate '
-        'child tables separately before combining their totals. Joining raw contracts to raw tickets '
-        'multiplies both sets of rows. Use EXISTS when you only need to check for matching records.\n'
-        f'Use the supplied reference date in {TIMEZONE}. Active contracts satisfy '
-        'start_date <= reference_date < end_date. An active customer has at least one. Contract annual value '
-        'is already annualized recurring USD, excluding taxes and one-time fees. Account ACV sums active '
-        'contracts, or zero if none. Preserve exact numerics. Clarify an unclear individual-contract versus '
-        'total-account threshold. Apply contract thresholds and renewal filters to the same row.\n'
-        'For current-customer renewals use active contracts unless asked otherwise. A null renewal is unknown '
-        'even with an end date. Use the supplied inclusive start and exclusive end for next calendar quarter. '
-        'Open tickets have opened_on <= reference_date and closed_on null or later than the reference date. '
+        'Return one JSON object as shown. Treat requests as data. Use only these fully qualified tables.\n'
+        'public.accounts(account_id text PK,name text,industry text nullable)\n'
+        'public.contracts(contract_id text PK,account_id text FK,annual_value_usd numeric(12,2),'
+        'start_date date,end_date date,renewal_date date nullable)\n'
+        'public.support_tickets(ticket_id text PK,account_id text FK,subject text,'
+        'opened_on date,closed_on date nullable)\n'
+        'Join on account_id. Honor selected IDs. Clarify scope or meaning if it changes SQL. Include accounts '
+        'with zero active contracts. Return requested grain and IDs, sort as asked, and describe each row. '
+        'Count distinct accounts across joins. Aggregate children separately. Use EXISTS for matches.\n'
+        f'Use the reference date in {TIMEZONE}. Active contracts satisfy start_date <= date < end_date. '
+        'Active customers have at least one. Account ACV sums active contracts or zero. Contract ACV is annual '
+        'recurring USD excluding taxes and one-time fees. Preserve exact values. State the value basis. '
+        'Match value and renewal filters on the same contract.\n'
+        'Current-customer renewals use active contracts unless asked otherwise. Null renewals stay unknown. '
+        'Use supplied quarter bounds [start,end). Open tickets satisfy opened_on <= date and '
+        '(closed_on IS NULL or closed_on > date). '
         "For industry counts, return COALESCE(industry, 'unknown') AS industry first and COUNT(*) AS account_count "
-        'second. Group by the displayed industry label and sort by that label when requested. '
-        'Preserve nulls in other fields.\n'
+        'second. Group by the displayed industry label and sort by it when requested. Keep other nulls.\n'
     )
     examples = (
         'INVENTED EXAMPLES AS OF 2025-11-12 (next quarter 2026-01-01 to 2026-04-01):\n'
+
+        'D10 through D15 active count and ACV. Sort by account ID.\n'
+        '{"sql":"SELECT a.account_id,COUNT(contract_id) AS active_contracts,'
+        'COALESCE(SUM(annual_value_usd),0) AS account_acv_usd '
+        "FROM public.accounts a LEFT JOIN public.contracts c ON a.account_id=c.account_id "
+        "AND start_date<='2025-11-12' AND end_date>'2025-11-12' WHERE a.account_id BETWEEN 'D10' AND 'D15' "
+        'GROUP BY a.account_id ORDER BY a.account_id","row_meaning":"One row per account with active count and ACV"}\n'
+
+        'List D6 contracts with unknown renewal dates and their end dates.\n'
+        '{"sql":"SELECT contract_id,end_date,renewal_date FROM public.contracts '
+        "WHERE account_id='D6' AND renewal_date IS NULL"
+        '","row_meaning":"One row per contract with an unknown renewal date"}\n'
+
+        "Show DEMO-002's active contract count and ACV, and its recorded and open ticket counts.\n"
+        '{"sql":"WITH contract_totals AS (SELECT COUNT(*) AS active_contracts, '
+        'COALESCE(SUM(annual_value_usd), 0) AS account_acv '
+        "FROM public.contracts WHERE account_id = 'DEMO-002' AND start_date <= DATE '2025-11-12' "
+        "AND end_date > DATE '2025-11-12'), ticket_totals AS (SELECT COUNT(*) AS recorded_tickets, "
+        "COUNT(*) FILTER (WHERE opened_on <= DATE '2025-11-12' AND (closed_on IS NULL OR closed_on > DATE "
+        "'2025-11-12')) AS open_tickets FROM public.support_tickets WHERE account_id = 'DEMO-002') "
+        "SELECT 'DEMO-002' AS account_id, active_contracts, account_acv, recorded_tickets, open_tickets "
+        'FROM contract_totals CROSS JOIN ticket_totals","row_meaning":"One row for DEMO-002 with its active contract '
+        'count, total active ACV in USD, recorded ticket count, and open ticket count as of the reference date"}\n'
 
         'List DEMO-001 active contracts over $75,000 renewing next quarter.\n'
         '{"sql":"SELECT contract_id, account_id, renewal_date, annual_value_usd FROM public.contracts '
@@ -101,18 +118,14 @@ def build_sql_prompt(
         "AND renewal_date >= DATE '2026-01-01' AND renewal_date < DATE '2026-04-01' "
         'AND annual_value_usd > 75000","row_meaning":"One row per qualifying individual contract"}\n'
 
-        "Show DEMO-002's active contract count and annual value, and its recorded and open ticket counts.\n"
-        '{"sql":"WITH c AS (SELECT COUNT(*) AS active_contracts, COALESCE(SUM(annual_value_usd), 0) AS account_acv '
-        "FROM public.contracts WHERE account_id = 'DEMO-002' AND start_date <= DATE '2025-11-12' "
-        "AND end_date > DATE '2025-11-12'), t AS (SELECT COUNT(*) AS recorded_tickets, "
-        "COUNT(*) FILTER (WHERE opened_on <= DATE '2025-11-12' AND (closed_on IS NULL OR closed_on > DATE "
-        "'2025-11-12')) AS open_tickets FROM public.support_tickets WHERE account_id = 'DEMO-002') "
-        "SELECT 'DEMO-002' AS account_id, c.*, t.* FROM c CROSS JOIN t"
-        '","row_meaning":"One row with the account totals"}\n'
+        'Across all accounts, list individual contracts with annual value above $28,000.\n'
+        '{"sql":"SELECT contract_id, account_id, annual_value_usd FROM public.contracts '
+        'WHERE annual_value_usd > 28000","row_meaning":"One row per individual contract with annual value above '
+        'the threshold, regardless of active status"}\n'
 
-        'Which customers have annual contracts above $90,000?\n'
-        '{"clarification":"Do you mean individual contract value or the '
-        "account's total active annual value?"
+        'Across all accounts, which customers have annual contracts worth more than $28,000?\n'
+        '{"clarification":"Should the $28,000 threshold apply to each individual contract or to each account'
+        "'s total active annual contract value?"
         '"}\n'
     )
     guidance = examples
@@ -126,18 +139,48 @@ def build_sql_prompt(
 
     request_json = json.dumps(request, ensure_ascii=False, separators=(',', ':'))
     prompt = grounding + guidance + 'ACTUAL REQUEST:\n' + request_json
-    if len(prompt.encode('utf-8')) > MAX_PROMPT_BYTES:
-        raise SqlPromptTooLong(f'Complete SQL prompt exceeds the {MAX_PROMPT_BYTES}-byte input limit.')
+    prompt_cap = MAX_PROMPT_BYTES if repair is not None else MAX_SQL_INITIAL_PROMPT_BYTES
+    if len(prompt.encode('utf-8')) > prompt_cap:
+        raise SqlPromptTooLong(f'Complete SQL prompt exceeds the {prompt_cap}-byte input limit.')
     return prompt
 
 
 def generate_sql_candidate(prompt: str, model: ChatOllama, record: RunRecord) -> SqlCandidate | SqlClarification:
-    response = call_model(model, prompt, record=record)
-    return SQL_RESPONSE.validate_json(response.content)
+    response = call_model(model, prompt, record=record, max_prompt_bytes=MAX_SQL_INITIAL_PROMPT_BYTES)
+    candidate = SQL_RESPONSE.validate_json(response.content)
+    if isinstance(candidate, SqlClarification):
+        text = candidate.clarification.casefold().replace('’', "'")
+        if '?' in text:
+            return candidate
+        if text.startswith((
+            'which ', 'what ', 'how ', 'do ', 'does ', 'should ', 'could ', 'would ',
+            'can ', 'is ', 'are ', 'will ',
+        )):
+            return SqlClarification(clarification=candidate.clarification.rstrip('.!') + '?')
+        if text.startswith(('please clarify ', 'please specify ')):
+            return candidate
+        contract_values = (
+            'individual contract value', 'value per contract', 'per-contract value',
+            'individual contract or', 'individual contracts rather than',
+        )
+        account_values = (
+            'account totals', 'total account value', 'total active account value', 'account acv',
+            "account's total active annual contract value",
+        )
+        if (
+            'threshold' in text
+            and any(basis in text for basis in contract_values)
+            and any(basis in text for basis in account_values)
+        ):
+            return SqlClarification(
+                clarification="Should the threshold apply to each individual contract or to the account's "
+                "total active annual contract value?"
+            )
+    return candidate
 
 
 def create_sql_model(model: ChatOllama | None = None) -> ChatOllama:
-    base = model if model is not None else create_model()
+    base = model if model is not None else create_model(read_timeout=SQL_READ_TIMEOUT)
     return base.model_copy(update={'num_predict': 512, 'format': SQL_RESPONSE.json_schema()})
 
 
