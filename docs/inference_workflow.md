@@ -35,8 +35,12 @@ fixed data snapshot. The SQL graph carries this context through the initial cand
    request context, the failed SQL, and a fixed error hint. The repair must fit the prompt cap and pass the
    same validator and executor. The graph ends after repaired execution.
 
-Clarification, rejection, and failure are separate outcomes. SQL uses a 4,096-byte prompt cap, a
-4,096-token context, a 512-token output ceiling, and a 120-second model read timeout.
+Clarification, rejection, and failure are separate outcomes. When the model returns a statement
+about a threshold that explicitly compares individual contract value with total account value,
+Conduit asks which value basis to use. The run record keeps the model's raw reply.
+
+SQL uses a 4,608-byte initial prompt cap, a 4,096-byte repair cap, a 4,096-token context, a 512-token
+output ceiling, and a 120-second model read timeout.
 
 ## LangChain Call
 

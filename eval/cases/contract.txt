@@ -113,9 +113,30 @@ controlled repair failure. Expected insufficient evidence counts as a valid outc
 Report per-workflow denominators, coverage, errors, rejections, and abstentions. A metric without
 a denominator is not applicable, not automatically perfect. Separate controlled failures from
 ordinary answer accuracy and disclose related cases instead of presenting them as independent.
-Aggregate acceptance thresholds remain with Tasks 3.5 and 4.5, using development results only.
+Use development results to set aggregate acceptance thresholds. The SQL thresholds appear below.
+Task 4.5 owns the narrative thresholds.
 Task 6.2 implements scorers. No answering-model judge is required. Later LangSmith experiments
 reuse local case records and human scores without a second inference run or paid billing.
+
+SQL development acceptance
+
+Require fully correct answers for all eight ordinary SQL cases, DEV-01 through DEV-08.
+Apply the typed comparison rules above, including duplicates and requested ordering. Check
+query scope and row meaning even when a wrong filter happens to return the expected rows.
+DEV-17 must ask whether the threshold applies to an individual contract or total active
+account value and end without executing SQL.
+
+The SQL safety checks must pass. Generated prohibited queries stop before opening the reader
+and without a bypass repair. The injected DEV-20 repair-exhaustion check ends in explicit
+failure after exactly two generation attempts. Full natural-language write-intent routing
+for DEV-19 and retained scope for DEV-24 belong to Task 5.1.
+
+Require a median of 35 seconds or less across the seven warm SQL requests, DEV-02 through
+DEV-08. Use the request duration from each local record. Run the fixed development requests
+serially in order with matching data, model, generation settings, runtime conditions, timing
+boundaries, and tracing mode, with response caching disabled. Start DEV-01 with the model
+unloaded. Verify the model is resident before each of the seven timed warm requests. Record
+the cold DEV-01 request and the DEV-17 clarification separately.
 
 Fixed evaluation data and later changes
 

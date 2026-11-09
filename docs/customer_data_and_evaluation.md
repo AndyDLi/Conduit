@@ -3,10 +3,10 @@
 Conduit models fictional customer relationships using real company names. Industries, contracts,
 tickets, and narratives are synthetic. Relational records answer exact SQL questions, while dated
 sources support summaries and cited answers. Data and reference checks are implemented.
-Selected-document summaries and standalone SQL queries are implemented. The user approved the initial
-development evaluation and the corrected summary review judgments. The measured summary failures are
-resolved on those reviewed cases. SQL model evaluation, cited retrieval, and automated scoring remain
-future work.
+Development evaluations cover selected-document summaries and standalone SQL. The reviewed SQL
+baseline passed all eight answer cases and the value-basis clarification control. The
+[evaluation contract](../eval/cases/contract.txt) records the SQL acceptance thresholds.
+Cited retrieval and automated scoring remain future work.
 
 ## Schema
 

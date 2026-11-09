@@ -31,17 +31,20 @@ class SqlPromptTests(unittest.TestCase):
                 })
 
     def test_complete_prompt_accepts_byte_limit_and_rejects_one_byte_more(self):
-        from conduit.sql_candidate import SqlPromptTooLong, build_sql_prompt
+        from conduit.sql_candidate import MAX_SQL_INITIAL_PROMPT_BYTES, SqlPromptTooLong, build_sql_prompt
 
         reference_date = '2026-10-20'
-        fixed_bytes = len(build_sql_prompt('x', None, reference_date).encode('utf-8')) - 1
-        pairs, extra = divmod(MAX_PROMPT_BYTES - fixed_bytes, 2)
-        question = 'é' * pairs + 'x' * extra
-        prompt = build_sql_prompt(question, None, reference_date)
-        self.assertEqual(len(prompt.encode('utf-8')), MAX_PROMPT_BYTES)
-        self.assertEqual(json.loads(prompt.split('\nACTUAL REQUEST:\n', 1)[1])['question'], question)
-        with self.assertRaises(SqlPromptTooLong):
-            build_sql_prompt(question + 'x', None, reference_date)
+        repair = {'failed_sql': 'SELECT missing FROM public.accounts', 'hint': 'Check the column.'}
+        for cap, details in ((MAX_SQL_INITIAL_PROMPT_BYTES, None), (MAX_PROMPT_BYTES, repair)):
+            with self.subTest(repair=details is not None):
+                fixed_bytes = len(build_sql_prompt('x', None, reference_date, repair=details).encode('utf-8')) - 1
+                pairs, extra = divmod(cap - fixed_bytes, 2)
+                question = 'é' * pairs + 'x' * extra
+                prompt = build_sql_prompt(question, None, reference_date, repair=details)
+                self.assertEqual(len(prompt.encode('utf-8')), cap)
+                self.assertEqual(json.loads(prompt.split('\nACTUAL REQUEST:\n', 1)[1])['question'], question)
+                with self.assertRaises(SqlPromptTooLong):
+                    build_sql_prompt(question + 'x', None, reference_date, repair=details)
 
 
 class SqlCandidateTests(unittest.TestCase):
