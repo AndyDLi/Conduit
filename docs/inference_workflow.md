@@ -74,6 +74,18 @@ per original passage. PostgreSQL saves the full set in one transaction.
 A rerun with a matching index returns `unchanged` without calling the embedding model. The
 indexer rejects partial or incompatible indexes. A failed batch leaves the database untouched.
 
+## Retrieve Scoped Passages
+
+[`retrieve_evidence()`](../backend/src/conduit/retrieval.py) takes a question, an account ID or a
+document ID, and a reference date. A document can identify its owner. Missing or conflicting account
+selections need clarification. An unavailable document or empty scope ends before embedding.
+
+For a valid scope, the Ollama client embeds the full question with the same model used for the
+index. PostgreSQL filters by account, optional document, and source date before sorting by cosine
+distance. It returns up to 12 original passages with their citation IDs and dates. Missing or
+incompatible vectors cause a retrieval failure. Distance orders candidates. The cited RAG branch
+will assess which passages support an answer.
+
 ## LangSmith Tracing
 
 LangGraph creates graph/node spans, and LangChain creates the model span automatically. The graph root uses the local `request_id`. Each model span uses its `attempt_id` beneath `generate_summary`, `generate_sql`, or `repair_sql`.

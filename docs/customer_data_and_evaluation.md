@@ -6,7 +6,7 @@ sources support summaries and cited answers. Data and reference checks are imple
 Development evaluations cover selected-document summaries and standalone SQL. The reviewed SQL
 baseline passed all eight answer cases and the value-basis clarification control. The
 [evaluation contract](../eval/cases/contract.txt) records the SQL acceptance thresholds.
-Cited retrieval and automated scoring remain future work.
+Scoped passage retrieval is available. Cited answer generation and automated scoring remain future work.
 
 ## Schema
 
@@ -105,8 +105,8 @@ characters, including separators, without truncating evidence. All data is synth
 
 ## Workflow Rules
 
-The prepared references and cases capture these expectations. The summary and SQL workflows take
-standalone requests. Cited retrieval and retained context belong to later phases.
+The prepared references and cases capture these expectations. Summary, SQL, and scoped retrieval
+take standalone requests. Retained context belongs to a later phase.
 
 ### Evidence and Scope
 
