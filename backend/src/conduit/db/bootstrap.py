@@ -1,4 +1,4 @@
-"""Safely initialize the required database tables without modifying existing data or schema."""
+"""Initialize the database and add embedding storage to an existing base schema."""
 
 import json
 from pathlib import Path
@@ -10,6 +10,7 @@ from psycopg.pq import TransactionStatus
 from .connection import connect
 
 SCHEMA_FILE = Path(__file__).resolve().parents[3] / 'sql' / 'schema.sql'
+EMBEDDINGS_FILE = SCHEMA_FILE.with_name('passage_embeddings.sql')
 TABLES = {'accounts', 'contracts', 'support_tickets', 'documents', 'document_passages'}
 
 
@@ -35,15 +36,18 @@ def bootstrap(connection):
         """).fetchall()
         
         # apply the schema if no tables exist, or verify that the existing tables match the expected set
-        if not relations:
+        existing = {row[0] for row in relations}
+        if not existing:
             connection.execute(SCHEMA_FILE.read_text(encoding='utf-8'), prepare=False)
-        elif {row[0] for row in relations} != TABLES:
+        elif existing not in (TABLES, TABLES | {'passage_embeddings'}):
             raise RuntimeError('Refusing partial or unrelated existing schema objects.')
         
-        # require the pgvector extension for vector search capabilities and retrieve the server version
+        # check for the pgvector extension and create the passage_embeddings table if needed
         vector = connection.execute("SELECT extversion FROM pg_extension WHERE extname = 'vector'").fetchone()
         if vector is None:
             raise RuntimeError('The project database requires the vector extension.')
+        if 'passage_embeddings' not in existing:
+            connection.execute(EMBEDDINGS_FILE.read_text(encoding='utf-8'), prepare=False)
         server = connection.info.parameter_status('server_version')
     return {'postgresql': server, 'pgvector': vector[0]}
 
