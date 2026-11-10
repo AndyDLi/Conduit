@@ -6,15 +6,19 @@ import logging
 from threading import Lock
 from typing import Annotated
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Path, Query, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pglast import ast, parse_sql
 from pglast.parser import ParseError
 from pglast.stream import RawStream
 from pglast.visitors import Visitor
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+import psycopg
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 
+from . import source_lookup
+from .rag_workflow import run_rag
 from .run_record import RESULT_JSON
 from .seed.generate import REFERENCE_DATE
 from .sql_workflow import run_sql
@@ -25,12 +29,28 @@ logger = logging.getLogger('uvicorn.error') # initialize the logger for uvicorn 
 workflow_lock = Lock() # create a thread lock to ensure local LLM inference requests are managed safely
 
 SelectionId = Annotated[str, Field(max_length=64, pattern=r'^[^\x00]*$')]
+LookupId = Annotated[str, Path(max_length=64, pattern=r'^[^\x00]*[^\s\x00][^\x00]*$')]
+CitationId = Annotated[str, Path(max_length=76, pattern=r'^[^\x00]{1,64}:p[1-9][0-9]{0,9}$')]
+LookupLimit = Annotated[int, Query(ge=1, le=100)]
+LookupOffset = Annotated[int, Query(ge=0, le=10_000)]
+DEFAULT_REFERENCE_DATE = REFERENCE_DATE.isoformat()
 COMMON_FIELDS = ('workflow', 'outcome', 'reason', 'clarification', 'request_id', 'record_error')
 ANSWER_FIELDS = {
     'sql': ('sql', 'row_meaning', 'account_id', 'reference_date', 'columns', 'rows', 'truncated'),
     'summary': ('summary', 'sources', 'account_id', 'document_id', 'reference_date'),
+    'rag': ('answer', 'sources', 'account_id', 'document_id', 'reference_date'),
 }
 OUTCOME_STATUS = {'rejected': 422, 'failure': 500}
+
+
+def _validate_reference_date(value: str) -> str:
+    if date.fromisoformat(value).isoformat() != value:
+        raise ValueError('Reference date must use YYYY-MM-DD.')
+    return value
+
+
+ReferenceDate = Annotated[str, AfterValidator(_validate_reference_date)]
+LookupDate = Annotated[ReferenceDate, Query(min_length=10, max_length=10)]
 
 
 class SqlRequest(BaseModel):
@@ -38,20 +58,13 @@ class SqlRequest(BaseModel):
 
     question: str = Field(min_length=1, max_length=2000)
     account_id: SelectionId | None = None
-    reference_date: str = Field(default=REFERENCE_DATE.isoformat(), min_length=10, max_length=10)
+    reference_date: ReferenceDate = Field(default=DEFAULT_REFERENCE_DATE, min_length=10, max_length=10)
 
     @field_validator('question')
     @classmethod
     def validate_question(cls, value: str) -> str:
         if not value.strip():
             raise ValueError('Question must contain nonblank text.')
-        return value
-
-    @field_validator('reference_date')
-    @classmethod
-    def validate_reference_date(cls, value: str) -> str:
-        if date.fromisoformat(value).isoformat() != value:
-            raise ValueError('Reference date must use YYYY-MM-DD.')
         return value
 
 
@@ -142,6 +155,21 @@ async def invalid_request(_: Request, __: Exception) -> JSONResponse:
     return JSONResponse(dict(outcome='rejected', reason='invalid_request'), status_code=422)
 
 
+def _serve_lookup(
+    read: Callable[..., dict | None], *, missing_reason: str = 'not_found', **parameters,
+) -> JSONResponse:
+    try:
+        # read the data from the source lookup function with the provided parameters
+        result = read(**parameters)
+    except (psycopg.Error, RuntimeError) as error:
+        logger.error('Source lookup database error (%s).', type(error).__name__)
+        return JSONResponse(dict(outcome='failure', reason='database_failed'), status_code=500)
+    
+    if result is None:
+        return JSONResponse(dict(outcome='failure', reason=missing_reason), status_code=404)
+    return JSONResponse(jsonable_encoder(result))
+
+
 @app.get('/health')
 async def health() -> dict[str, str]:
     return {'status': 'ok'}
@@ -155,3 +183,57 @@ def sql(body: SqlRequest) -> JSONResponse:
 @app.post('/summary')
 def summary(body: SummaryRequest) -> JSONResponse:
     return _serve('summary', run_summary, body)
+
+
+@app.post('/rag')
+def rag(body: SummaryRequest) -> JSONResponse:
+    return _serve('rag', run_rag, body)
+
+
+@app.get('/accounts')
+def accounts(
+    q: Annotated[str, Query(max_length=64, pattern=r'^[^\x00]*$')] = '',
+    limit: LookupLimit = 50,
+    offset: LookupOffset = 0,
+) -> JSONResponse:
+    # serve the list of accounts matching the query string
+    return _serve_lookup(source_lookup.list_accounts, q=q, limit=limit, offset=offset)
+
+
+@app.get('/accounts/{account_id}/documents')
+def documents(
+    account_id: LookupId,
+    reference_date: LookupDate = DEFAULT_REFERENCE_DATE,
+    limit: LookupLimit = 50,
+    offset: LookupOffset = 0,
+) -> JSONResponse:
+    # serve the list of documents for the specified account and reference date
+    return _serve_lookup(
+        source_lookup.list_documents,
+        missing_reason='account_not_found',
+        account_id=account_id,
+        reference_date=date.fromisoformat(reference_date),
+        limit=limit,
+        offset=offset,
+    )
+
+
+@app.get('/accounts/{account_id}/sources/{citation_id}')
+def source(
+    account_id: LookupId,
+    citation_id: CitationId,
+    reference_date: LookupDate = DEFAULT_REFERENCE_DATE,
+) -> JSONResponse:
+    # serve the passage for the specified account, citation, and reference date
+    document_id, _, number = citation_id.rpartition(':p')
+    passage_number = int(number)
+    if not document_id.strip() or passage_number > 2_147_483_647:
+        raise HTTPException(status_code=400)
+    return _serve_lookup(
+        source_lookup.get_passage,
+        missing_reason='passage_not_found',
+        account_id=account_id,
+        document_id=document_id,
+        passage_number=passage_number,
+        reference_date=date.fromisoformat(reference_date),
+    )

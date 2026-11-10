@@ -22,7 +22,11 @@ class ApiTests(unittest.TestCase):
         self.client = self.enterContext(TestClient(api.app))
 
     def test_health_and_invalid_input_do_not_invoke_workflows(self):
-        with patch.object(api, 'run_sql') as sql, patch.object(api, 'run_summary') as summary:
+        with (
+            patch.object(api, 'run_sql') as sql,
+            patch.object(api, 'run_summary') as summary,
+            patch.object(api, 'run_rag') as rag,
+        ):
             self.assertEqual(self.client.get('/health').json(), {'status': 'ok'})
             for path, fields in (
                 ('/sql', {'question': '  '}),
@@ -33,6 +37,7 @@ class ApiTests(unittest.TestCase):
                 ('/summary', dict(QUESTION, document_id='d' * 65)),
                 ('/summary', dict(QUESTION, account_id='a\0b')),
                 ('/sql', dict(QUESTION, document_id='private-detail')),
+                ('/rag', dict(QUESTION, document_id='d' * 65)),
             ):
                 with self.subTest(path=path, fields=fields):
                     response = self.client.post(path, json=fields)
@@ -44,6 +49,7 @@ class ApiTests(unittest.TestCase):
                 self.assertEqual(malformed.json(), {'outcome': 'rejected', 'reason': 'invalid_request'})
             sql.assert_not_called()
             summary.assert_not_called()
+            rag.assert_not_called()
 
     def test_summary_preserves_citations_and_selection(self):
         source = dict(citation_id='D1:p1', document_id='D1', account_id='A1', source_date='2026-10-01',
@@ -66,17 +72,40 @@ class ApiTests(unittest.TestCase):
             ('sql', 'clarification', {'clarification': 'Which account?'}, 200),
             ('sql', 'rejected', {'reason': 'prohibited'}, 422),
             ('sql', 'failure', {'reason': 'database_error'}, 500),
+            ('rag', 'clarification', {'reason': 'account_document_conflict'}, 200),
+            ('rag', 'insufficient_evidence', {'reason': 'no_supported_answer'}, 200),
+            ('rag', 'rejected', {'reason': 'invalid_input'}, 422),
+            ('rag', 'failure', {'reason': 'database_failed'}, 500),
         ):
             with self.subTest(outcome=outcome, path=path):
                 result = dict(workflow=path, outcome=outcome, request_id='request-2', record_error='save_failed', **details)
                 with patch.object(api, 'run_' + path, return_value=dict(result, run_record_path=None)) as run:
                     response = self.client.post('/' + path, json=QUESTION)
                 arguments = dict(QUESTION, account_id=None, reference_date='2026-10-20')
-                if path == 'summary':
+                if path in ('summary', 'rag'):
                     arguments['document_id'] = None
                 run.assert_called_once_with(**arguments)
                 self.assertEqual(response.status_code, status)
                 self.assertEqual(response.json(), result)
+
+    def test_rag_preserves_the_validated_answer_scope_and_sources(self):
+        question = 'What did the account ask for?'
+        sources = [dict(
+            account_id='A1', document_id='D1', passage_number=2, citation_id='D1:p2',
+            title='Account review', source_date='2026-10-15', text='The account asked for training.', distance=0.1,
+        )]
+        answer = {
+            'claims': [{'text': 'The account asked for training.', 'citations': ['D1:p2']}],
+            'missing_evidence': 'A date was not documented.',
+        }
+        result = dict(workflow='rag', outcome='answer', answer=answer, sources=sources, account_id='A1',
+                      document_id='D1', reference_date='2026-10-15', request_id='rag-1', record_error=None)
+        with patch.object(api, 'run_rag', return_value=dict(result, run_record_path='/private')) as run:
+            response = self.client.post('/rag', json=dict(question=question, document_id='D1',
+                                                         reference_date='2026-10-15'))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), result)
+        run.assert_called_once_with(question=question, account_id=None, document_id='D1', reference_date='2026-10-15')
 
     def test_sql_http_matches_the_graph_record_and_preserves_exact_types(self):
         sql = (
@@ -172,6 +201,7 @@ class ApiTests(unittest.TestCase):
             try:
                 self.assertTrue(started.wait(5))
                 self.assertEqual(self.client.get('/health').status_code, 200)
+                self.assertEqual(self.client.post('/rag', json=QUESTION).status_code, 503)
                 busy = self.client.post('/summary', json=QUESTION)
                 self.assertEqual(busy.status_code, 503)
                 self.assertEqual(busy.json()['reason'], 'inference_busy')

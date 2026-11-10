@@ -64,15 +64,40 @@ account. The graph uses the same scope checks as standalone retrieval.
   of what the rows mean and whether the result was truncated.
 - `POST /summary` returns facts, concerns, actions, and cited passages. If `document_id` is missing,
   it asks the caller to select a document.
+- `POST /rag` returns cited claims and any evidence gaps in `answer`, along with the original
+  cited excerpts in `sources` and the resolved scope.
 
-Both POST routes take a nonblank `question` of up to 2,000 characters and optional `account_id` and
-`reference_date`. Selection IDs can be up to 64 characters. Dates use `YYYY-MM-DD` and default to
-the 2026-10-20 snapshot in America/New_York.
+All three POST routes take a nonblank `question` of up to 2,000 characters and optional
+`account_id` and `reference_date`. Summary and RAG also accept `document_id`. Selection IDs
+can be up to 64 characters. Dates use `YYYY-MM-DD` and default to the 2026-10-20 snapshot in
+America/New_York.
 
 The `outcome` field distinguishes answers, clarifications, and insufficient evidence (200) from
 rejections (422) and failures (500). The API runs one workflow at a time and returns 503 with
 `inference_busy` when another is running. Use `request_id` to find the record under `data/runs/`.
 If the save fails, `record_error` reports it alongside the outcome.
+
+### Account and Source Lookups
+
+- `GET /accounts` lists account IDs and names. An optional `q` of up to 64 characters matches
+  a literal name substring regardless of case or an exact account ID.
+- `GET /accounts/{account_id}/documents` lists IDs, titles, document types, and source dates
+  through the requested `reference_date`. A known account can have an empty list. An unknown
+  account returns 404 with `account_not_found`.
+- `GET /accounts/{account_id}/sources/{citation_id}` returns the original passage with its
+  title, date, account ID, document ID, passage number, and citation ID. For a link from an
+  answer, use the source's account and citation IDs and the answer's reference date. For example,
+  `/accounts/A000001/sources/D000001-N:p2?reference_date=2026-10-20` opens one account-note passage.
+  A missing passage, ownership mismatch, or source after the cutoff returns 404 with
+  `passage_not_found`.
+
+Both lists sort by ID and return `items` and `next_offset`. Pass the returned offset to request
+the next page. A null offset marks the last page. `limit` defaults to 50 and accepts 1–100.
+`offset` defaults to 0 and accepts 0–10,000. Document and passage lookups use the same date
+format and default as the workflows.
+
+Lookups read PostgreSQL directly and stay available while inference is busy. Invalid lookup
+inputs return 422 with `invalid_request`. Database failures return 500 with `database_failed`.
 
 ## LangChain Call
 
