@@ -56,6 +56,7 @@ class ReaderProvisioningTests(ReaderDatabase):
                 'DELETE FROM public.support_tickets',
                 'SELECT title FROM public.documents',
                 'SELECT text FROM public.document_passages',
+                'SELECT embedding FROM public.passage_embeddings',
                 'CREATE TEMP TABLE forbidden (id integer)',
             ):
                 with self.subTest(query=query), self.assertRaises(psycopg.errors.InsufficientPrivilege):

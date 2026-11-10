@@ -65,6 +65,15 @@ Every summary item requires citations. Actions require owner, due date and compl
 
 The summary uses a 4,096-token context, a 768-token output ceiling and a 240-second HTTP read timeout. It rejects sources over 4,000 characters or complete prompts over 4,608 UTF-8 bytes without trimming.
 
+## Index the Existing Passages
+
+The indexer checks that the loaded passages match the versioned corpus. It uses LangChain's
+`OllamaEmbeddings` with the local `all-minilm:l6-v2` model to create one 384-dimensional vector
+per original passage. PostgreSQL saves the full set in one transaction.
+
+A rerun with a matching index returns `unchanged` without calling the embedding model. The
+indexer rejects partial or incompatible indexes. A failed batch leaves the database untouched.
+
 ## LangSmith Tracing
 
 LangGraph creates graph/node spans, and LangChain creates the model span automatically. The graph root uses the local `request_id`. Each model span uses its `attempt_id` beneath `generate_summary`, `generate_sql`, or `repair_sql`.

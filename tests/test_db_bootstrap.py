@@ -32,7 +32,7 @@ class BootstrapTests(unittest.TestCase):
         with self.db.transaction():
             tables = self.db.execute("SELECT tablename FROM pg_tables WHERE schemaname = 'public'").fetchall()
             self.assertEqual({r[0] for r in tables}, {
-                'accounts', 'contracts', 'support_tickets', 'documents', 'document_passages',
+                'accounts', 'contracts', 'support_tickets', 'documents', 'document_passages', 'passage_embeddings',
             })
             self.db.execute("INSERT INTO accounts VALUES ('A1', 'Northstar', NULL)")
             self.db.execute("INSERT INTO contracts VALUES ('C1', 'A1', 0, '2026-01-01', '2027-01-01', NULL)")
@@ -47,6 +47,17 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(module.bootstrap(self.db), first)
         with self.db.transaction():
             self.assertEqual(self.db.execute('SELECT name FROM accounts').fetchall(), [('Northstar',)])
+
+    def test_populated_base_schema_gains_embedding_storage(self):
+        with self.db.transaction():
+            self.db.execute(module.SCHEMA_FILE.read_text(encoding='utf-8'), prepare=False)
+            self.db.execute("INSERT INTO accounts VALUES ('A1', 'Northstar', NULL)")
+            self.db.execute("INSERT INTO documents VALUES ('D1', 'A1', 'Review', 'account_note', '2026-01-01')")
+            self.db.execute("INSERT INTO document_passages VALUES ('D1', 1, 'An action.')")
+        module.bootstrap(self.db)
+        with self.db.transaction():
+            self.assertEqual(self.db.execute('SELECT text FROM document_passages').fetchone(), ('An action.',))
+            self.assertEqual(self.db.execute('SELECT count(*) FROM passage_embeddings').fetchone(), (0,))
 
     def test_constraints_reject_invalid_records(self):
         module.bootstrap(self.db)

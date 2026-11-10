@@ -10,7 +10,7 @@ Cited retrieval and automated scoring remain future work.
 
 ## Schema
 
-The five tables live in PostgreSQL's `public` schema. Fields are required unless listed as nullable.
+The five source tables live in PostgreSQL's `public` schema. Fields are required unless listed as nullable.
 
 | Table | Columns | Nullable Fields | Key and Parent Link |
 | --- | --- | --- | --- |
@@ -23,7 +23,13 @@ The five tables live in PostgreSQL's `public` schema. Fields are required unless
 Columns use text except calendar dates, `annual_value_usd` (`numeric(12,2)`), and `passage_number`
 (integer). IDs remain stable across names and insertion order. Names are display labels, not identifiers.
 The database enforces parent links and constraints, provides lookup indexes, and never deletes related
-records automatically. [schema.sql](../backend/sql/schema.sql) contains the complete declarations.
+records automatically. [schema.sql](../backend/sql/schema.sql) defines the source tables.
+
+[`passage_embeddings`](../backend/sql/passage_embeddings.sql) stores one derived pgvector value
+per source passage. Its key `(document_id, passage_number)` references `document_passages`. Join
+that row to `documents` for account and source date. The same key produces citations such as
+`D000001-S:p1`. Each vector has 384 dimensions and stores its Ollama model tag, model digest, and
+corpus version. The generated SQL reader can access only accounts, contracts, and support tickets.
 
 ## Definitions
 
