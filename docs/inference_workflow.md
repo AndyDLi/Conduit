@@ -1,8 +1,7 @@
 # Inference Workflow
 
-Conduit serves selected-document summaries and standalone SQL through separate LangGraph entry points.
-FastAPI calls the same functions available to local callers. LangChain calls the local model, and
-LangSmith exposes the graph, node, and model spans for inspection.
+Conduit has separate LangGraph entry points for selected-document summaries, standalone SQL, and
+cited RAG. LangChain calls the local model, and LangSmith exposes the graph, node, and model spans for inspection.
 
 ## LangGraph Workflows
 
@@ -37,6 +36,26 @@ into a direct question. The run record keeps the raw reply.
 
 The initial prompt can use up to 4,608 bytes and the repair prompt up to 4,096 bytes. Each model call
 uses a 4,096-token context, a 512-token output limit, and a 240-second read timeout.
+
+### Standalone Cited RAG
+
+[`run_rag()`](../backend/src/conduit/rag_workflow.py) takes a question, an account ID or document
+ID, and a reference date that defaults to the data snapshot. A selected document can identify its
+account. The graph uses the same scope checks as standalone retrieval.
+
+1. **Retrieve.** Rank up to 12 eligible passages. Clarification, missing evidence, invalid input, or
+   retrieval failure ends the request before generation. Build a prompt from the full set of ranked
+   passages, their citation IDs, and their dates. A prompt over 3,072 UTF-8 bytes returns
+   `prompt_too_long`.
+2. **Generate.** Use one LangChain call to the local Ollama model. Ask for short cited claims and any
+   gaps in the evidence. The prompt marks passage text as untrusted and asks the model to
+   distinguish dated changes from unresolved conflicts. The call uses a 4,096-token context,
+   a 768-token output ceiling, and a 240-second read timeout.
+3. **Validate.** Parse the structured response and check each citation against the supplied
+   passages. An empty claim list returns `insufficient_evidence`. A valid answer includes the
+   claims, any missing evidence, and the original cited excerpts with titles and source dates.
+   Invalid output returns a failure. Human review compares each claim with its excerpts to check
+   factual support and coverage.
 
 ## Local HTTP Service
 
@@ -84,11 +103,11 @@ For a valid scope, the Ollama client embeds the full question with the same mode
 index. PostgreSQL filters by account, optional document, and source date before sorting by cosine
 distance. It returns up to 12 original passages with their citation IDs and dates. Missing or
 incompatible vectors cause a retrieval failure. Distance orders candidates. The cited RAG branch
-will assess which passages support an answer.
+uses the model to assess which passages support an answer.
 
 ## LangSmith Tracing
 
-LangGraph creates graph/node spans, and LangChain creates the model span automatically. The graph root uses the local `request_id`. Each model span uses its `attempt_id` beneath `generate_summary`, `generate_sql`, or `repair_sql`.
+LangGraph creates graph/node spans, and LangChain creates the model span automatically. The graph root uses the local `request_id`. Each model span uses its `attempt_id` beneath the node that calls the model.
 
 To debug a request, find its root, inspect the selected evidence and exact model prompt, then follow the model response into validation and the final outcome. A successful model span can still produce an invalid summary. Compare `usage_metadata` with Ollama's response counts and count tokens once, without adding parent-span totals. Missing usage means unknown, never zero.
 
@@ -104,3 +123,6 @@ Early outcomes have zero attempts. Operational record success can include a corr
 
 The run record shows each SQL executor outcome, with the elapsed time, safe failure reason, and
 PostgreSQL error code when available. If a repair succeeds, the record still shows the first error.
+
+The RAG run record adds retrieval elapsed time, candidate count, and outcome. Retrieval timing
+includes the query embedding. The generation attempt reports tokens for the answer call.

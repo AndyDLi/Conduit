@@ -35,7 +35,13 @@ def _stop(outcome: str, reason: str) -> dict:
 
 
 def _valid_text(value: object, max_length: int) -> bool:
-    return isinstance(value, str) and len(value) <= max_length and '\x00' not in value and bool(value.strip())
+    if not isinstance(value, str) or len(value) > max_length or '\x00' in value or not value.strip():
+        return False
+    try:
+        value.encode('utf-8')
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def _bound_read(connection: psycopg.Connection) -> None:
@@ -107,6 +113,25 @@ def _rank_passages(connection: psycopg.Connection, scope: dict, vector: str, dig
         """, parameters).fetchall()
 
 
+def validate_retrieval_input(
+    question: str,
+    *,
+    account_id: str | None,
+    document_id: str | None,
+    reference_date: str,
+) -> date | None:
+    # validate the question, account_id, document_id, and reference_date inputs
+    if not _valid_text(question, 2000) or any(
+        value is not None and not _valid_text(value, 64) for value in (account_id, document_id)
+    ):
+        return None
+    try:
+        as_of = date.fromisoformat(reference_date)
+    except (TypeError, ValueError):
+        return None
+    return as_of if as_of.isoformat() == reference_date else None
+
+
 def retrieve_evidence(
     question: str,
     *,
@@ -114,16 +139,11 @@ def retrieve_evidence(
     document_id: str | None = None,
     reference_date: str = REFERENCE_DATE.isoformat(),
 ) -> dict:
-    """Return ranked source candidates or a terminal scope, input, or service outcome."""
-    if not _valid_text(question, 2000) or any(
-        value is not None and not _valid_text(value, 64) for value in (account_id, document_id)
-    ):
-        return _stop('rejected', 'invalid_input')
-    try:
-        as_of = date.fromisoformat(reference_date)
-    except (TypeError, ValueError):
-        return _stop('rejected', 'invalid_input')
-    if as_of.isoformat() != reference_date:
+    # validate the inputs and return a failure state if any are invalid
+    as_of = validate_retrieval_input(
+        question, account_id=account_id, document_id=document_id, reference_date=reference_date,
+    )
+    if as_of is None:
         return _stop('rejected', 'invalid_input')
     if account_id is None and document_id is None:
         return _stop('clarification', 'select_account')
