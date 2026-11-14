@@ -1,17 +1,13 @@
 """Resolve one account and rank its eligible original passages with pgvector."""
 
 from datetime import date
-import json
-from math import isfinite
-
-from httpx import HTTPError, Timeout
-from ollama import Client, ResponseError
 import psycopg
 from psycopg.rows import dict_row
 
 from .corpus.generate import VERSIONS
 from .db.connection import connect
-from .embeddings import CONTEXT_TOKENS, DIMENSIONS, MODEL_TAG, OLLAMA_URL, IndexingError, get_model_digest
+from .embeddings import INPUT_FORMAT, MODEL_TAG, IndexingError, create_embeddings, embed_text, embedding_metrics
+from .model import ProviderFailure
 from .seed.generate import REFERENCE_DATE
 
 
@@ -24,10 +20,6 @@ _SCOPED_PASSAGES = """
       AND (%(document_id)s::text IS NULL OR d.document_id = %(document_id)s)
       AND d.source_date <= %(reference_date)s
 """
-
-
-class _QueryEmbeddingError(RuntimeError):
-    pass
 
 
 def _stop(outcome: str, reason: str) -> dict:
@@ -77,27 +69,15 @@ def _resolve_scope(connection: psycopg.Connection, scope: dict) -> dict | None:
     return None
 
 
-def _embed_question(question: str) -> tuple[str, str]:
-    digest = get_model_digest()
-    client = Client(host=OLLAMA_URL, timeout=Timeout(120, connect=3), trust_env=False, follow_redirects=False)
-    
-    # generate the embedding vector for the question using the approved model and digest
-    try:
-        vectors = client.embed(
-            model=MODEL_TAG, input=question, truncate=False, options={'num_ctx': CONTEXT_TOKENS}, keep_alive=120,
-        ).embeddings
-    finally:
-        client.close()
-
-    if len(vectors) != 1 or len(vectors[0]) != DIMENSIONS or not all(map(isfinite, vectors[0])) or not any(vectors[0]):
-        raise _QueryEmbeddingError('invalid_query_embedding')
-    if get_model_digest() != digest:
-        raise _QueryEmbeddingError('embedding_model_changed')
-    return json.dumps(vectors[0], allow_nan=False), digest
+def _embed_question(question: str, metrics: dict) -> str:
+    # generate one query vector using the serving index's embedding model and input format
+    with create_embeddings() as client:
+        return embed_text(client, f'task: question answering | query: {question}', metrics)
 
 
-def _rank_passages(connection: psycopg.Connection, scope: dict, vector: str, digest: str) -> list[dict]:
-    parameters = dict(scope, vector=vector, model_tag=MODEL_TAG, digest=digest, corpus=VERSIONS['corpus_version'])
+def _rank_passages(connection: psycopg.Connection, scope: dict, vector: str) -> list[dict]:
+    parameters = dict(scope, vector=vector, model_tag=MODEL_TAG, input_format=INPUT_FORMAT,
+                      corpus=VERSIONS['corpus_version'])
     
     # retrieve the top 12 passages ranked by cosine similarity to the question embedding
     with connection.cursor(row_factory=dict_row) as cursor:
@@ -107,7 +87,11 @@ def _rank_passages(connection: psycopg.Connection, scope: dict, vector: str, dig
             FROM scoped AS s
             LEFT JOIN public.passage_embeddings AS e
               ON e.document_id = s.document_id AND e.passage_number = s.passage_number
-             AND e.model_tag = %(model_tag)s AND e.model_digest = %(digest)s AND e.corpus_version = %(corpus)s
+             AND e.model_tag = %(model_tag)s AND e.input_format = %(input_format)s AND e.corpus_version = %(corpus)s
+             AND e.source_snapshot = (
+                 SELECT min(source_snapshot) FROM public.passage_embeddings
+                 HAVING min(source_snapshot) = max(source_snapshot)
+             )
             ORDER BY distance NULLS FIRST, s.document_id, s.passage_number
             LIMIT 12
         """, parameters).fetchall()
@@ -138,6 +122,7 @@ def retrieve_evidence(
     account_id: str | None = None,
     document_id: str | None = None,
     reference_date: str = REFERENCE_DATE.isoformat(),
+    metrics: dict | None = None,
 ) -> dict:
     # validate the inputs and return a failure state if any are invalid
     as_of = validate_retrieval_input(
@@ -164,19 +149,14 @@ def retrieve_evidence(
             
             # generate the embedding vector for the question and rank the eligible passages by similarity
             try:
-                vector, digest = _embed_question(question)
-            except ResponseError as error:
-                if error.status_code == 400 and error.error == 'the input length exceeds the context length':
-                    return _stop('rejected', 'question_too_long')
-                return _stop('failure', 'embedding_failed')
-            except _QueryEmbeddingError as error:
-                return _stop('failure', str(error))
-            except (HTTPError, ConnectionError, IndexingError, ValueError):
-                return _stop('failure', 'embedding_failed')
-
+                vector = _embed_question(question, metrics if metrics is not None else embedding_metrics())
+            except ProviderFailure as error:
+                return dict(error.result('rag'), passages=[])
+            except IndexingError:
+                return _stop('failure', 'invalid_query_embedding')
             with connection.transaction():
                 _bound_read(connection)
-                passages = _rank_passages(connection, scope, vector, digest)
+                passages = _rank_passages(connection, scope, vector)
     except psycopg.Error:
         return _stop('failure', 'database_failed')
 

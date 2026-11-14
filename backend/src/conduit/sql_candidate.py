@@ -4,17 +4,12 @@ from datetime import date
 import json
 from typing import Annotated
 
-from httpx import HTTPError
-from langchain_ollama import ChatOllama
-from ollama import ResponseError
 from pydantic import BaseModel, ConfigDict, StringConstraints, TypeAdapter, ValidationError
 
-from .model import MAX_PROMPT_BYTES, RUN_DIRECTORY, InvalidModelResponse, call_model, create_model
+from .model import MAX_PROMPT_BYTES, RUN_DIRECTORY, ChatModel, InvalidModelResponse, ProviderFailure, call_model
 from .run_record import RunRecord
 from .seed.generate import REFERENCE_DATE, TIMEZONE
 
-MAX_SQL_INITIAL_PROMPT_BYTES = 4608
-SQL_READ_TIMEOUT = 240
 INVALID_SQL_MODEL_RESPONSE = (
     InvalidModelResponse,
     ValidationError,
@@ -22,7 +17,6 @@ INVALID_SQL_MODEL_RESPONSE = (
     UnicodeDecodeError,
     TypeError,
 )
-SQL_MODEL_TRANSPORT_ERRORS = (HTTPError, ConnectionError, ResponseError)
 
 NonblankText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
@@ -83,7 +77,10 @@ def build_sql_prompt(
         'opened_on date,closed_on date nullable)\n'
         'Join on account_id. Honor selected IDs. Clarify scope or meaning if it changes SQL. Include accounts '
         'with zero active contracts. Return requested grain and IDs, sort as asked, and describe each row. '
-        'Count distinct accounts across joins. Aggregate children separately. Use EXISTS for matches.\n'
+        'Count distinct accounts across joins. Aggregate children separately. Use EXISTS for matches. '
+        'Refer to computed CTE output columns by their unqualified names in the outer SELECT. '
+        'When a customer value threshold could refer to each individual contract or the total active '
+        'annual value per account, ask which basis to use before generating SQL.\n'
         f'Use the reference date in {TIMEZONE}. Active contracts satisfy start_date <= date < end_date. '
         'Active customers have at least one. Account ACV sums active contracts or zero. Contract ACV is annual '
         'recurring USD excluding taxes and one-time fees. Preserve exact values. State the value basis. '
@@ -95,41 +92,69 @@ def build_sql_prompt(
         'second. Group by the displayed industry label and sort by it when requested. Keep other nulls.\n'
     )
     examples = (
-        'INVENTED EXAMPLES AS OF 2025-11-12 (next quarter 2026-01-01 to 2026-04-01):\n'
+        'INVENTED EXAMPLES AS OF 2025-11-12 (next quarter 2026-01-01 to 2026-04-01).\n'
+        'Choose the SELECT columns from the requested display and row identity. Keep filters and sorting '
+        'separate from the output columns. Use the same SELECT columns even when no rows match.\n\n'
 
         'D10 through D15 active count and ACV. Sort by account ID.\n'
+        'Output columns: account_id, active_contracts, account_acv_usd.\n'
         '{"sql":"SELECT a.account_id,COUNT(contract_id) AS active_contracts,'
         'COALESCE(SUM(annual_value_usd),0) AS account_acv_usd '
         "FROM public.accounts a LEFT JOIN public.contracts c ON a.account_id=c.account_id "
         "AND start_date<='2025-11-12' AND end_date>'2025-11-12' WHERE a.account_id BETWEEN 'D10' AND 'D15' "
-        'GROUP BY a.account_id ORDER BY a.account_id","row_meaning":"One row per account with active count and ACV"}\n'
+        'GROUP BY a.account_id ORDER BY a.account_id","row_meaning":"One row per account with active count and ACV"}\n\n'
 
-        'List D6 contracts with unknown renewal dates and their end dates.\n'
+        'List D6 contracts with unknown renewal dates and their end dates. Sort by contract ID.\n'
+        'Output columns: contract_id, end_date, renewal_date. Show the unknown renewal as null.\n'
         '{"sql":"SELECT contract_id,end_date,renewal_date FROM public.contracts '
-        "WHERE account_id='D6' AND renewal_date IS NULL"
-        '","row_meaning":"One row per contract with an unknown renewal date"}\n'
+        "WHERE account_id='D6' AND renewal_date IS NULL ORDER BY contract_id"
+        '","row_meaning":"One row per contract with an unknown renewal date"}\n\n'
 
         "Show DEMO-002's active contract count and ACV, and its recorded and open ticket counts.\n"
+        'Output columns: account_id, active_contracts, account_acv_usd, recorded_tickets, open_tickets.\n'
         '{"sql":"WITH contract_totals AS (SELECT COUNT(*) AS active_contracts, '
-        'COALESCE(SUM(annual_value_usd), 0) AS account_acv '
+        'COALESCE(SUM(annual_value_usd), 0) AS account_acv_usd '
         "FROM public.contracts WHERE account_id = 'DEMO-002' AND start_date <= DATE '2025-11-12' "
         "AND end_date > DATE '2025-11-12'), ticket_totals AS (SELECT COUNT(*) AS recorded_tickets, "
         "COUNT(*) FILTER (WHERE opened_on <= DATE '2025-11-12' AND (closed_on IS NULL OR closed_on > DATE "
         "'2025-11-12')) AS open_tickets FROM public.support_tickets WHERE account_id = 'DEMO-002') "
-        "SELECT 'DEMO-002' AS account_id, active_contracts, account_acv, recorded_tickets, open_tickets "
+        "SELECT 'DEMO-002' AS account_id, active_contracts, account_acv_usd, recorded_tickets, open_tickets "
         'FROM contract_totals CROSS JOIN ticket_totals","row_meaning":"One row for DEMO-002 with its active contract '
-        'count, total active ACV in USD, recorded ticket count, and open ticket count as of the reference date"}\n'
+        'count, total active ACV in USD, recorded ticket count, and open ticket count as of the reference date"}\n\n'
 
-        'List DEMO-001 active contracts over $75,000 renewing next quarter.\n'
-        '{"sql":"SELECT contract_id, account_id, renewal_date, annual_value_usd FROM public.contracts '
-        "WHERE account_id = 'DEMO-001' AND start_date <= DATE '2025-11-12' AND end_date > DATE '2025-11-12' "
+        'List active contracts for DEMO-010 through DEMO-012 renewing next quarter, sorted by contract ID.\n'
+        'Output columns: contract_id, account_id, renewal_date. The date is part of the renewal listing.\n'
+        '{"sql":"SELECT contract_id, account_id, renewal_date FROM public.contracts '
+        "WHERE account_id BETWEEN 'DEMO-010' AND 'DEMO-012' "
+        "AND start_date <= DATE '2025-11-12' AND end_date > DATE '2025-11-12' "
         "AND renewal_date >= DATE '2026-01-01' AND renewal_date < DATE '2026-04-01' "
-        'AND annual_value_usd > 75000","row_meaning":"One row per qualifying individual contract"}\n'
+        'ORDER BY contract_id","row_meaning":"One row per qualifying active contract with its renewal date"}\n\n'
 
-        'Across all accounts, list individual contracts with annual value above $28,000.\n'
+        'List active DEMO-010 through DEMO-012 contracts renewing next quarter with individual annual '
+        'value above $75,000. Sort by contract ID.\n'
+        'Output columns: contract_id, account_id, annual_value_usd. The renewal date qualifies rows here. '
+        'Include it only if the question also asks to see renewal dates.\n'
         '{"sql":"SELECT contract_id, account_id, annual_value_usd FROM public.contracts '
-        'WHERE annual_value_usd > 28000","row_meaning":"One row per individual contract with annual value above '
-        'the threshold, regardless of active status"}\n'
+        "WHERE account_id BETWEEN 'DEMO-010' AND 'DEMO-012' "
+        "AND start_date <= DATE '2025-11-12' AND end_date > DATE '2025-11-12' "
+        "AND renewal_date >= DATE '2026-01-01' AND renewal_date < DATE '2026-04-01' "
+        'AND annual_value_usd > 75000 ORDER BY contract_id",'
+        '"row_meaning":"One row per qualifying active contract with its individual annual value"}\n\n'
+
+        'Which tickets for DEMO-005 are open? Show the opening and closing dates in ticket ID order.\n'
+        'Output columns: ticket_id, opened_on, closed_on. The account ID scopes the search. The subject '
+        'is unnecessary for identifying the ticket and answering the date question.\n'
+        '{"sql":"SELECT ticket_id, opened_on, closed_on FROM public.support_tickets '
+        "WHERE account_id = 'DEMO-005' AND opened_on <= DATE '2025-11-12' "
+        "AND (closed_on IS NULL OR closed_on > DATE '2025-11-12') "
+        'ORDER BY ticket_id","row_meaning":"One row per ticket open as of the reference date"}\n\n'
+
+        'For DEMO-007 through DEMO-009, list individual contracts worth over $28,000 per year. Sort by contract ID.\n'
+        'Output columns: contract_id, annual_value_usd. Account ID limits the scope. Keep these two columns '
+        'even if the threshold yields an empty result.\n'
+        '{"sql":"SELECT contract_id, annual_value_usd FROM public.contracts '
+        "WHERE account_id BETWEEN 'DEMO-007' AND 'DEMO-009' AND annual_value_usd > 28000 "
+        'ORDER BY contract_id","row_meaning":"One row per individual contract above the threshold"}\n\n'
 
         'Across all accounts, which customers have annual contracts worth more than $28,000?\n'
         '{"clarification":"Should the $28,000 threshold apply to each individual contract or to each account'
@@ -147,15 +172,14 @@ def build_sql_prompt(
 
     request_json = json.dumps(request, ensure_ascii=False, separators=(',', ':'))
     prompt = grounding + guidance + 'ACTUAL REQUEST:\n' + request_json
-    prompt_cap = MAX_PROMPT_BYTES if repair is not None else MAX_SQL_INITIAL_PROMPT_BYTES
-    if len(prompt.encode('utf-8')) > prompt_cap:
-        raise SqlPromptTooLong(f'Complete SQL prompt exceeds the {prompt_cap}-byte input limit.')
+    if len(prompt.encode('utf-8')) > MAX_PROMPT_BYTES:
+        raise SqlPromptTooLong(f'Complete SQL prompt exceeds the {MAX_PROMPT_BYTES}-byte input limit.')
     return prompt
 
 
-def generate_sql_candidate(prompt: str, model: ChatOllama, record: RunRecord) -> SqlCandidate | SqlClarification:
+def generate_sql_candidate(prompt: str, model: ChatModel | None, record: RunRecord) -> SqlCandidate | SqlClarification:
     # generate a SQL candidate or clarification from the model and validate the response
-    response = call_model(model, prompt, record=record, max_prompt_bytes=MAX_SQL_INITIAL_PROMPT_BYTES)
+    response = call_model(model, prompt, record=record, schema=SQL_RESPONSE.json_schema(), max_tokens=1024)
     candidate = SQL_RESPONSE.validate_json(response.content)
     
     if isinstance(candidate, SqlClarification):
@@ -189,17 +213,12 @@ def generate_sql_candidate(prompt: str, model: ChatOllama, record: RunRecord) ->
     return candidate
 
 
-def create_sql_model(model: ChatOllama | None = None) -> ChatOllama:
-    base = model if model is not None else create_model(read_timeout=SQL_READ_TIMEOUT)
-    return base.model_copy(update={'num_predict': 512, 'format': SQL_RESPONSE.json_schema()})
-
-
 def run_sql_candidate(
     question: str,
     *,
     account_id: str | None = None,
     reference_date: str = REFERENCE_DATE.isoformat(),
-    model: ChatOllama | None = None,
+    model: ChatModel | None = None,
 ) -> dict:
     record = RunRecord('sql-candidate')
     result = {'outcome': 'rejected', 'reason': 'invalid_input'}
@@ -215,11 +234,10 @@ def run_sql_candidate(
             pass
         else:
             record.data['input'] = dict(question=question, account_id=account_id, reference_date=reference_date)
-            prepared = create_sql_model(model)
 
             # generate a SQL candidate or clarification from the model
             try:
-                response = generate_sql_candidate(prompt, prepared, record)
+                response = generate_sql_candidate(prompt, model, record)
             except INVALID_SQL_MODEL_RESPONSE as error:
                 failure = error
                 result = {'outcome': 'failure', 'reason': 'invalid_model_response'}
@@ -227,9 +245,9 @@ def run_sql_candidate(
                 outcome = 'candidate' if isinstance(response, SqlCandidate) else 'clarification'
                 result = dict(outcome=outcome, sql=None, row_meaning=None, clarification=None)
                 result.update(response.model_dump(mode='json'))
-    except SQL_MODEL_TRANSPORT_ERRORS as error:
+    except ProviderFailure as error:
         failure = error
-        result = {'outcome': 'failure', 'reason': type(error).__name__}
+        result = error.result('sql-candidate')
     except BaseException as error:
         failure = error
         result = {'outcome': 'failure', 'reason': 'unexpected_error'}

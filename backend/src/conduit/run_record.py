@@ -12,8 +12,7 @@ from pydantic import TypeAdapter
 RESULT_JSON = TypeAdapter(dict)
 
 SETTINGS_FIELDS = (
-    'model', 'num_ctx', 'num_predict', 'temperature', 'seed', 'top_p', 'top_k',
-    'repeat_penalty', 'keep_alive', 'reasoning', 'disable_streaming', 'cache', 'format',
+    'provider', 'model', 'max_tokens',
 )
 
 
@@ -29,7 +28,6 @@ class RunRecord:
             'outcome': None,
             'error': None,
             'tracing': 'disabled',
-            'runtime_duration_unit': 'nanoseconds',
             'attempts': [],
         }
 

@@ -6,7 +6,6 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-MAX_SUMMARY_PROMPT_BYTES = 4608
 NonblankText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 

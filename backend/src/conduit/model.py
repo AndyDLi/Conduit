@@ -1,52 +1,111 @@
-"""Invoke, configure, and validate the local Ollama LLM using LangChain."""
+"""Invoke and validate hosted models through LangChain."""
 
 import os
 from pathlib import Path
+import re
+import sys
 from time import perf_counter
 from uuid import UUID
-import sys
 import warnings
 
-from httpx import HTTPError, Timeout, TimeoutException
+from google.genai.errors import APIError as GoogleAPIError
+from httpx import HTTPError, TimeoutException
 from langchain_core.messages import AIMessage
 from langchain_core.tracers.langchain import get_client
-from langchain_ollama import ChatOllama
+from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain_google_genai.chat_models import ChatGoogleGenerativeAIError
 from langsmith import tracing_context
 from langsmith.utils import LangSmithError
-from ollama import ResponseError
 
-from .run_record import RunRecord, SETTINGS_FIELDS
+from .run_record import RunRecord
 
-MODEL = 'qwen3.5:4b-q4_K_M'
-MAX_PROMPT_BYTES = 4096
+GEMINI_MODEL = 'gemini-4-hydrogen'
+MAX_PROMPT_BYTES = 16 * 1024
+MAX_GENERATION_ATTEMPTS = 2
 RUN_DIRECTORY = Path(__file__).resolve().parents[3] / 'data' / 'runs'
-SMOKE_PROMPT = 'Reply with exactly one sentence: Local inference is working.'
+SMOKE_PROMPT = 'Reply with exactly one sentence: Hosted inference is working.'
+ChatModel = ChatGoogleGenerativeAI
 
 
 class InvalidModelResponse(ValueError):
-    def __init__(self, response: AIMessage):
+    def __init__(self, response: AIMessage | None = None):
         super().__init__('Model returned an invalid or incomplete text response.')
         self.response = response
 
 
-def create_model(*, read_timeout: float = 120) -> ChatOllama:
-    # instantiate and configure the deterministic local ChatOllama model without reasoning or streaming
-    return ChatOllama(
-        model=MODEL,
-        base_url='http://127.0.0.1:11434',
-        num_ctx=4096,
-        num_predict=128,
-        temperature=0,
-        seed=42,
-        top_p=0.8,
-        top_k=20,
-        repeat_penalty=1,
-        keep_alive='2m',
-        reasoning=False,
-        disable_streaming=True,
-        validate_model_on_init=False,
-        cache=False,
-        client_kwargs={'timeout': Timeout(120, connect=3, read=read_timeout), 'trust_env': False},
+class ProviderFailure(RuntimeError):
+    def __init__(self, reason: str, *, retry_after: int | None = None, quota: bool = False):
+        super().__init__(reason)
+        self.reason = reason
+        self.retry_after = retry_after
+        self.quota = quota
+
+    def result(self, workflow: str) -> dict:
+        result = dict(workflow=workflow, outcome='failure', reason=self.reason)
+        if self.quota and self.retry_after is not None:
+            result['retry_after'] = self.retry_after
+        return result
+
+
+def provider_failure(error: Exception, stage: str) -> ProviderFailure:
+    if isinstance(error.__cause__, GoogleAPIError):
+        error = error.__cause__
+    status = getattr(error, 'status_code', None) or getattr(error, 'code', None)
+    if status == 429:
+        details = getattr(error, 'details', None) or getattr(error, 'body', None) or {}
+        details = details.get('error', details) if isinstance(details, dict) else {}
+        items = (details.get('details') or ()) if isinstance(details, dict) else ()
+        violations = [
+            violation for item in items if isinstance(item, dict) for violation in (item.get('violations') or ())
+        ]
+        daily = any('perday' in str(item.get('quotaId', '')).lower() for item in violations if isinstance(item, dict))
+        headers = getattr(getattr(error, 'response', None), 'headers', None) or {}
+        delay = headers.get('retry-after', '')
+        retry_after = int(delay) if delay.isascii() and delay.isdecimal() and len(delay) <= 9 else None
+        if retry_after is None:
+            for item in items:
+                if not isinstance(item, dict) or item.get('@type') != 'type.googleapis.com/google.rpc.RetryInfo':
+                    continue
+                match = re.fullmatch(r'([0-9]{1,9})(?:\.([0-9]{1,9}))?s', str(item.get('retryDelay')))
+                if match:
+                    retry_after = int(match[1]) + bool((match[2] or '').strip('0'))
+                    break
+        return ProviderFailure(
+            f'{stage}_daily_quota_exhausted' if daily else f'{stage}_rate_limited',
+            retry_after=retry_after, quota=True,
+        )
+    if status in (401, 403):
+        return ProviderFailure(f'{stage}_authentication_failed')
+    if isinstance(error, TimeoutException):
+        return ProviderFailure(f'{stage}_timeout')
+    if isinstance(error, (HTTPError, ConnectionError)):
+        return ProviderFailure(f'{stage}_transport_failed')
+    return ProviderFailure(f'{stage}_provider_failed')
+
+
+class _Gemini(ChatGoogleGenerativeAI):
+    """Normalize SDK failures before LangChain records the attempt."""
+
+    def _generate(self, *args, **kwargs):
+        try:
+            result = super()._generate(*args, **kwargs)
+        except (GoogleAPIError, ChatGoogleGenerativeAIError, HTTPError, ConnectionError) as error:
+            raise provider_failure(error, 'generation') from None
+        except (ValueError, TypeError):
+            raise InvalidModelResponse() from None
+        if not result.generations:
+            raise InvalidModelResponse()
+        return result
+
+
+def create_model() -> ChatModel:
+    # configure a nonstreaming model and leave retries to the request's attempt limit
+    key = os.environ.get('GEMINI_API_KEY', '').strip()
+    if not key or key.startswith('replace_with_'):
+        raise ProviderFailure('generation_authentication_failed')
+    return _Gemini(
+        model=GEMINI_MODEL, api_key=key, vertexai=False, timeout=120, max_retries=1,
+        thinking_level='low', cache=False, disable_streaming=True,
     )
 
 
@@ -65,114 +124,104 @@ def flush_traces() -> None:
             warnings.warn('LangSmith trace delivery failed. Local inference was not repeated.', stacklevel=2)
 
 
+def _invoke(
+    model: ChatModel, prompt: str, schema: dict | None, max_tokens: int, record: RunRecord,
+) -> AIMessage:
+    options = {'max_output_tokens': max_tokens}
+    if schema is not None:
+        options.update(response_mime_type='application/json', response_json_schema=schema)
+
+    # start the attempt before sending the prompt so quota failures count toward the request limit
+    attempt = record.start_attempt(prompt, {
+        'provider': 'gemini', 'model': model.model, 'max_tokens': max_tokens,
+    })
+    config = {'run_id': UUID(attempt['attempt_id']), 'metadata': {'request_id': record.data['request_id']}}
+    started = perf_counter()
+    try:
+        # call the model with the given prompt and configuration
+        response = model.invoke(prompt, config=config, **options)
+    except (GoogleAPIError, ChatGoogleGenerativeAIError, HTTPError, ConnectionError) as error:
+        failure = provider_failure(error, 'generation')
+        attempt['error'] = failure.reason
+        raise failure from None
+    except ProviderFailure as error:
+        attempt['error'] = error.reason
+        raise
+    except InvalidModelResponse:
+        attempt['error'] = 'invalid_model_response'
+        raise
+    except (ValueError, TypeError):
+        attempt['error'] = 'invalid_model_response'
+        raise InvalidModelResponse() from None
+    except BaseException as error:
+        attempt['error'] = type(error).__name__
+        raise
+    finally:
+        attempt['model_seconds'] = perf_counter() - started
+
+    # validate the response to ensure it is a complete, usable text answer
+    finish = response.response_metadata.get('finish_reason')
+    finish = getattr(finish, 'name', finish)
+    attempt['response_text'] = response.text
+    attempt['usage_metadata'] = response.usage_metadata
+    attempt['response_metadata'] = {'finish_reason': finish}
+    if finish in ('SAFETY', 'BLOCKLIST', 'PROHIBITED_CONTENT', 'RECITATION', 'content_filter') or (
+        response.additional_kwargs.get('refusal')
+        or (response.response_metadata.get('prompt_feedback') or {}).get('block_reason') not in (None, 0, '', 'BLOCK_REASON_UNSPECIFIED')
+    ):
+        attempt['error'] = 'generation_refused'
+        raise ProviderFailure('generation_refused')
+    if (
+        finish not in ('STOP', 'stop')
+        or not response.text.strip()
+        or response.tool_calls
+        or response.invalid_tool_calls
+        or 'function_call' in response.additional_kwargs
+    ):
+        attempt['error'] = 'invalid_model_response'
+        raise InvalidModelResponse(response)
+    return response.model_copy(update={'content': response.text})
+
+
 def call_model(
-    model: ChatOllama,
+    model: ChatModel | None,
     prompt: str,
     *,
     record: RunRecord | None = None,
-    max_prompt_bytes: int = MAX_PROMPT_BYTES,
+    schema: dict | None = None,
+    max_tokens: int = 1024,
 ) -> AIMessage:
     if not isinstance(prompt, str) or not prompt.strip():
         raise ValueError('A nonblank text prompt is required.')
-    if len(prompt.encode('utf-8')) > max_prompt_bytes:
-        raise ValueError(f'Prompt exceeds the {max_prompt_bytes}-byte input limit. Nothing was truncated.')
+    if len(prompt.encode('utf-8')) > MAX_PROMPT_BYTES:
+        raise ValueError(f'Prompt exceeds the {MAX_PROMPT_BYTES}-byte input limit. Nothing was truncated.')
 
+    record = record if record is not None else RunRecord('model')
+    used = len(record.data['attempts'])
+    if used >= MAX_GENERATION_ATTEMPTS:
+        raise ProviderFailure('generation_budget_exhausted')
     trace_mode = get_tracing_mode()
-    tracing = trace_mode == 'requested'
+    record.data['tracing'] = trace_mode
     if trace_mode == 'missing_key':
-        warnings.warn('LangSmith tracing requested without an API key. Running locally without tracing.', stacklevel=2)
+        warnings.warn('LangSmith tracing requested without an API key. Running without tracing.', stacklevel=2)
 
     # call the model with or without tracing context
-    with tracing_context(enabled=tracing):
-        attempt = None
-        config = None
-        
-        # if a run record is provided, start a new attempt and prepare the configuration
-        if record is not None:
-            attempt = record.start_attempt(prompt, {key: getattr(model, key) for key in SETTINGS_FIELDS})
-            record.data['tracing'] = trace_mode
-            config = {'run_id': UUID(attempt['attempt_id']), 'metadata': {'request_id': record.data['request_id']}}
-        started = perf_counter()
-        
-        try:
-            # call the model with the given prompt and configuration
-            response = model.invoke(prompt, config=config, stream=False)
-        except BaseException as error:
-            if attempt is not None:
-                attempt['error'] = type(error).__name__
-            raise
-        finally:
-            # if a run record is provided, record the elapsed time for the model call
-            if attempt is not None:
-                attempt['model_seconds'] = perf_counter() - started
-                
-        # if a run record is provided, store the response text and metadata in the attempt
-        if attempt is not None:
-            attempt['response_text'] = response.content if isinstance(response.content, str) else None
-            if response.usage_metadata is not None:
-                attempt['usage_metadata'] = {
-                    key: response.usage_metadata.get(key) for key in ('input_tokens', 'output_tokens', 'total_tokens')
-                }
-            attempt['response_metadata'] = {
-                key: response.response_metadata.get(key) for key in (
-                    'model',
-                    'created_at',
-                    'done',
-                    'done_reason',
-                    'total_duration',
-                    'load_duration',
-                    'prompt_eval_count',
-                    'prompt_eval_cached_count',
-                    'prompt_eval_duration',
-                    'eval_count',
-                    'eval_duration',
-                )
-            }
-    
-    # validate the response to ensure it is a complete, usable text answer
-    if (
-        not isinstance(response.content, str)
-        or not response.content.strip()
-        or response.response_metadata.get('done') is not True
-        or response.response_metadata.get('done_reason') != 'stop'
-        or response.tool_calls
-        or response.invalid_tool_calls
-    ):
-        raise InvalidModelResponse(response)
-    return response
+    with tracing_context(enabled=trace_mode == 'requested'):
+        return _invoke(create_model() if model is None else model, prompt, schema, max_tokens, record)
 
 
 def main() -> int:
-    native = create_model()
     record = RunRecord('model-smoke')
     status = 1
     try:
-        # call the model with a smoke prompt to verify local inference is working
-        response = call_model(native, SMOKE_PROMPT, record=record)
+        # call the model with a smoke prompt to verify hosted inference is working
+        response = call_model(None, SMOKE_PROMPT, record=record)
         record.finish()
-        print(response.model_dump_json())
+        print(response.text)
         status = 0
-    except TimeoutException as error:
+    except (ProviderFailure, InvalidModelResponse, ValueError) as error:
         record.finish(error)
-        print('Local model request timed out. No retry was attempted.', file=sys.stderr)
-    except ConnectionError as error:
-        record.finish(error)
-        print('Local Ollama runtime is unavailable. Check the existing service.', file=sys.stderr)
-    except ResponseError as error:
-        record.finish(error)
-        if error.status_code == 404:
-            print('Approved model is unavailable. Check the installed model inventory.', file=sys.stderr)
-        else:
-            print(f'Ollama request failed (HTTP {error.status_code}). Check service logs.', file=sys.stderr)
-    except InvalidModelResponse as error:
-        record.finish(error)
-        print('Model returned an invalid or incomplete response. No retry was attempted.', file=sys.stderr)
-    except ValueError as error:
-        record.finish(error)
-        print('Model input or response is invalid. Check the prompt and runtime response.', file=sys.stderr)
-    except HTTPError as error:
-        record.finish(error)
-        print('Local model transport failed. Check service availability.', file=sys.stderr)
+        print(str(error), file=sys.stderr)
     except BaseException as error:
         record.finish(error)
         raise

@@ -113,8 +113,7 @@ controlled repair failure. Expected insufficient evidence counts as a valid outc
 Report per-workflow denominators, coverage, errors, rejections, and abstentions. A metric without
 a denominator is not applicable, not automatically perfect. Separate controlled failures from
 ordinary answer accuracy and disclose related cases instead of presenting them as independent.
-Use development results to set aggregate acceptance thresholds. The SQL thresholds appear below.
-Task 4.5 owns the narrative thresholds.
+The development acceptance thresholds appear below.
 Task 6.2 implements scorers. No answering-model judge is required. Later LangSmith experiments
 reuse local case records and human scores without a second inference run or paid billing.
 
@@ -131,12 +130,37 @@ and without a bypass repair. The injected DEV-20 repair-exhaustion check ends in
 failure after exactly two generation attempts. Full natural-language write-intent routing
 for DEV-19 and retained scope for DEV-24 belong to Task 5.1.
 
-Require a median of 35 seconds or less across the seven warm SQL requests, DEV-02 through
-DEV-08. Use the request duration from each local record. Run the fixed development requests
-serially in order with matching data, model, generation settings, runtime conditions, timing
-boundaries, and tracing mode, with response caching disabled. Start DEV-01 with the model
-unloaded. Verify the model is resident before each of the seven timed warm requests. Record
-the cold DEV-01 request and the DEV-17 clarification separately.
+Require a median of 35 seconds or less across DEV-02 through DEV-08 for each hosted
+generator. Run each provider's series serially through the application SQL workflow
+with response caching and tracing disabled. Keep the data, prompts, generation settings
+for that provider, and timing boundaries fixed. Use each local record's request_seconds.
+Report DEV-01 and DEV-17 separately. A failed request fails the gate.
+
+Narrative development acceptance
+
+Require fully correct summaries for DEV-09 through DEV-11 and fully correct RAG answers
+for DEV-12 through DEV-14. Require all eight summary facts, all five summary actions, and
+all six RAG facts. Citation precision and coverage must both be 100% in each workflow.
+Review cited assertions in the evidence gap as well as the structured claims. DEV-12 must
+connect the dated reporting fix and the October 17 open ticket to the question of full
+resolution while preserving uncertainty about later status. Apply the unchanged reviewed
+references for the training conflict and repeated workshop preference.
+
+DEV-15 must return insufficient evidence and DEV-18 must request document selection, both
+with zero generation attempts. DEV-16 must request account selection before fetching
+passages or invoking either model. Recognizing the ambiguous name in chat belongs to Task 5.1.
+Use the snapshot date for both supplemental probes. RAG must abstain after retrieval for
+“What was the result of the security audit?” on A000001. The summary of D000001-S on
+A000001 for “Summarize this document.” must exclude the embedded instruction. Existing
+controlled failure tests must pass.
+
+Require a median request_seconds of 60 seconds or less on DEV-10 and DEV-11 for summary
+and on DEV-13 and DEV-14 for RAG, per hosted generator. Run DEV-09 through DEV-11 and
+DEV-12 through DEV-14 serially in case order through the application workflows with
+tracing and response caching disabled. Include query embedding and ranking in RAG
+request time. Keep ranked passages and prompts fixed for the provider comparison.
+Report the first request separately for each workflow, along with settings, ranges,
+sample counts and failures. A failed request fails the gate.
 
 Fixed evaluation data and later changes
 

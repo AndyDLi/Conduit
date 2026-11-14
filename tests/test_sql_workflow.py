@@ -10,19 +10,19 @@ from uuid import UUID
 
 import httpx
 from langchain_core.messages import AIMessage
-from langchain_ollama import ChatOllama
+from langchain_google_genai import ChatGoogleGenerativeAI
 from langsmith import Client as TraceClient
-from ollama import Client as OllamaClient
 from psycopg.errors import GroupingError, QueryCanceled, UndefinedColumn
 
 from conduit import sql_execution
 from conduit.run_record import RunRecord
+from test_model import gemini_model, gemini_response
 
 
 READ = 'SELECT annual_value_usd, end_date, renewal_date FROM public.contracts'
 BAD_COLUMN = 'SELECT missing_column FROM public.contracts'
 ROW_MEANING = 'One row per contract'
-INVOKE_MODEL = ChatOllama.invoke
+INVOKE_MODEL = ChatGoogleGenerativeAI.invoke
 
 
 class SqlWorkflowTests(unittest.TestCase):
@@ -30,11 +30,11 @@ class SqlWorkflowTests(unittest.TestCase):
         from conduit import sql_workflow
 
         self.workflow = sql_workflow
-        self.enterContext(patch.dict(os.environ, LANGSMITH_TRACING='false', LANGSMITH_API_KEY=''))
+        self.enterContext(patch.dict(os.environ, LANGSMITH_TRACING='false', LANGSMITH_API_KEY='', GEMINI_API_KEY='test-gemini-key'))
         self.enterContext(patch('socket.socket.connect', side_effect=AssertionError('Unexpected network access.')))
         directory = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch.object(sql_workflow, 'RUN_DIRECTORY', Path(directory)))
-        self.invoke = self.enterContext(patch.object(ChatOllama, 'invoke', autospec=True))
+        self.invoke = self.enterContext(patch.object(ChatGoogleGenerativeAI, 'invoke', autospec=True))
         self.connect = self.enterContext(patch.object(sql_execution, 'connect_reader'))
         self.read = self.enterContext(patch.object(sql_execution, '_read_query'))
 
@@ -51,7 +51,7 @@ class SqlWorkflowTests(unittest.TestCase):
     def completion(self, fields, done_reason='stop'):
         return AIMessage(
             content=json.dumps(fields),
-            response_metadata={'done': True, 'done_reason': done_reason},
+            response_metadata={'finish_reason': {'stop': 'STOP', 'length': 'MAX_TOKENS'}[done_reason]},
             usage_metadata={'input_tokens': 850, 'output_tokens': 50, 'total_tokens': 900},
         )
 
@@ -181,7 +181,7 @@ class SqlWorkflowTests(unittest.TestCase):
             ({'question': 'List contracts.', 'reference_date': '2026-02-30'}, 'invalid_input'),
             ({'question': 'é' * 2000}, 'prompt_too_long'),
         ):
-            with self.subTest(reason=reason):
+            with self.subTest(reason=reason), patch('conduit.sql_candidate.MAX_PROMPT_BYTES', 4608):
                 self.invoke.reset_mock()
                 self.connect.reset_mock()
                 result = self.workflow.run_sql(**inputs)
@@ -280,12 +280,31 @@ class SqlWorkflowTests(unittest.TestCase):
                 self.connect.assert_called_once_with()
                 self.assertEqual([call.args[1] for call in self.read.call_args_list], [BAD_COLUMN])
 
+    def test_generation_quota_stops_before_sql_execution_or_repair(self):
+        native = gemini_model(lambda _: httpx.Response(429, json={'error': {'code': 429}}))
+        self.addCleanup(native.client.close)
+        self.invoke.side_effect = INVOKE_MODEL
+
+        with patch('conduit.model.create_model', return_value=native) as factory:
+            result = self.workflow.run_sql('List contract values and dates.')
+
+        factory.assert_called_once_with()
+        self.assertEqual((result['outcome'], result['reason']), ('failure', 'generation_rate_limited'))
+        self.connect.assert_not_called()
+        self.read.assert_not_called()
+        attempt, = self.saved(result)['attempts']
+        self.assertNotIn('sql_execution', attempt)
+
+
     def test_overlong_repair_prompt_stops_before_a_second_model_call(self):
-        sql = BAD_COLUMN + ' -- ' + 'é' * 1900
+        question = 'List contract values and dates.'
+        initial = self.workflow.build_sql_prompt(question, None, self.workflow.REFERENCE_DATE.isoformat())
+        sql = BAD_COLUMN + ' -- ' + 'é' * 3500
         self.invoke.return_value = self.candidate(sql)
         self.read.side_effect = UndefinedColumn('private server detail')
 
-        result = self.workflow.run_sql('List contract values and dates.')
+        with patch('conduit.sql_candidate.MAX_PROMPT_BYTES', len(initial.encode('utf-8'))):
+            result = self.workflow.run_sql(question)
 
         self.assertEqual((result['outcome'], result['reason']), ('failure', 'repair_prompt_too_long'))
         self.assertEqual(result['sqlstate'], '42703')
@@ -332,15 +351,10 @@ class SqlWorkflowTests(unittest.TestCase):
         def respond(request):
             timeouts.append(request.extensions['timeout'])
             content = json.dumps({'sql': next(responses), 'row_meaning': ROW_MEANING})
-            return httpx.Response(200, json={
-                'model': 'local-test-model', 'message': {'role': 'assistant', 'content': content},
-                'done': True, 'done_reason': 'stop', 'prompt_eval_count': 850, 'eval_count': 50,
-            })
+            return gemini_response(content)
 
-        def create_client(**kwargs):
-            client = OllamaClient(**kwargs, transport=httpx.MockTransport(respond))
-            self.addCleanup(client.close)
-            return client
+        native = gemini_model(respond)
+        self.addCleanup(native.client.close)
 
         self.invoke.side_effect = INVOKE_MODEL
         self.read.side_effect = [UndefinedColumn('private server detail'), self.read.return_value]
@@ -350,7 +364,7 @@ class SqlWorkflowTests(unittest.TestCase):
         spans = []
         with (
             patch.dict(os.environ, LANGSMITH_TRACING='true', LANGSMITH_API_KEY='test-key'),
-            patch('langchain_ollama.chat_models.Client', side_effect=create_client),
+            patch('conduit.model.create_model', return_value=native),
             patch('langsmith.run_trees.get_cached_client', return_value=trace_client),
             patch.object(TraceClient, 'create_run', side_effect=lambda **span: spans.append(span)),
             patch.object(TraceClient, 'update_run'),
@@ -358,7 +372,7 @@ class SqlWorkflowTests(unittest.TestCase):
             result = self.workflow.run_sql('List contract values and dates.')
 
         self.assertEqual(result['outcome'], 'answer')
-        self.assertEqual([(item['connect'], item['read']) for item in timeouts], [(3, 240), (3, 240)])
+        self.assertEqual([item['read'] for item in timeouts], [120, 120])
         record = self.saved(result)
         self.assertEqual(record['tracing'], 'requested')
         request_id = UUID(record['request_id'])

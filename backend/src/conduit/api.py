@@ -26,7 +26,7 @@ from .workflow import run_summary
 
 app = FastAPI(title='Conduit') # initialize the FastAPI app
 logger = logging.getLogger('uvicorn.error') # initialize the logger for uvicorn error messages
-workflow_lock = Lock() # create a thread lock to ensure local LLM inference requests are managed safely
+workflow_lock = Lock() # create a Thread lock to ensure only one inference request is processed at a time
 
 SelectionId = Annotated[str, Field(max_length=64, pattern=r'^[^\x00]*$')]
 LookupId = Annotated[str, Path(max_length=64, pattern=r'^[^\x00]*[^\s\x00][^\x00]*$')]
@@ -41,6 +41,12 @@ ANSWER_FIELDS = {
     'rag': ('answer', 'sources', 'account_id', 'document_id', 'reference_date'),
 }
 OUTCOME_STATUS = {'rejected': 422, 'failure': 500}
+QUOTA_MESSAGES = {
+    'generation_rate_limited': 'Generation is temporarily rate limited.',
+    'generation_daily_quota_exhausted': 'The daily generation quota is exhausted.',
+    'embedding_rate_limited': 'Retrieval is temporarily rate limited.',
+    'embedding_daily_quota_exhausted': 'The daily embedding quota is exhausted.',
+}
 
 
 def _validate_reference_date(value: str) -> str:
@@ -143,6 +149,11 @@ def _serve(workflow: str, run: Callable[..., dict], body: SqlRequest) -> JSONRes
                 payload['interpreted_filters'] = excerpts.filters
                 payload['explanation'] = _sql_explanation(result)
                 payload = RESULT_JSON.dump_python(payload, mode='json')
+        message = QUOTA_MESSAGES.get(result.get('reason'))
+        if result['outcome'] == 'failure' and message is not None:
+            delay = result.get('retry_after')
+            headers = {'Retry-After': str(delay)} if type(delay) is int and delay >= 0 else None
+            return JSONResponse(dict(payload, message=message), status_code=429, headers=headers)
         return JSONResponse(payload, status_code=OUTCOME_STATUS.get(result['outcome'], 200))
     except Exception as error:
         logger.error('Unexpected %s workflow error (%s).', workflow, type(error).__name__)

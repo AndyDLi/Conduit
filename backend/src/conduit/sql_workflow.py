@@ -1,23 +1,20 @@
-"""Orchestrate SQL generation, execution, and self-repair using LangGraph and LangChain Ollama."""
+"""Orchestrate SQL generation, execution, and self-repair using LangGraph and LangChain."""
 
 from typing import TypedDict
 from uuid import UUID
 
-from langchain_ollama import ChatOllama
 from langgraph.graph import END, START, StateGraph
 from langsmith import tracing_context
 
-from .model import RUN_DIRECTORY, get_tracing_mode
+from .model import MAX_GENERATION_ATTEMPTS, RUN_DIRECTORY, ChatModel, ProviderFailure, get_tracing_mode
 from .run_record import RunRecord
 from .seed.generate import REFERENCE_DATE
 from .sql_candidate import (
     INVALID_SQL_MODEL_RESPONSE,
-    SQL_MODEL_TRANSPORT_ERRORS,
     SqlCandidate,
     SqlClarification,
     SqlPromptTooLong,
     build_sql_prompt,
-    create_sql_model,
     generate_sql_candidate,
 )
 from .sql_execution import execute_sql
@@ -46,7 +43,7 @@ def _can_repair(result: dict) -> bool:
     )
 
 
-def build_sql_graph(model: ChatOllama, record: RunRecord):
+def build_sql_graph(model: ChatModel | None, record: RunRecord):
     def model_failure(reason: str, error: Exception) -> dict:
         error_type = type(error).__name__
         attempts = record.data['attempts']
@@ -60,8 +57,8 @@ def build_sql_graph(model: ChatOllama, record: RunRecord):
             response = generate_sql_candidate(prompt, model, record)
         except INVALID_SQL_MODEL_RESPONSE as error:
             return model_failure('invalid_model_response', error)
-        except SQL_MODEL_TRANSPORT_ERRORS as error:
-            return model_failure(type(error).__name__, error)
+        except ProviderFailure as error:
+            return {'result': error.result('sql'), 'model_error': error.reason}
         
         # return either a clarification request or the generated SQL candidate
         if isinstance(response, SqlClarification):
@@ -86,6 +83,8 @@ def build_sql_graph(model: ChatOllama, record: RunRecord):
             )
         elif repaired and _can_repair(result):
             result['reason'] = 'repair_exhausted'
+        elif _can_repair(result) and len(record.data['attempts']) >= MAX_GENERATION_ATTEMPTS:
+            result['reason'] = 'repair_budget_exhausted'
         return {'result': dict(result, workflow='sql')}
 
     def repair(state: SqlState) -> dict:
@@ -138,7 +137,7 @@ def run_sql(
     *,
     account_id: str | None = None,
     reference_date: str = REFERENCE_DATE.isoformat(),
-    model: ChatOllama | None = None,
+    model: ChatModel | None = None,
 ) -> dict:
     record = RunRecord('sql')
     request_id = record.data['request_id']
@@ -162,7 +161,7 @@ def run_sql(
             # invoke the SQL workflow graph with tracing enabled if requested
             with tracing_context(enabled=record.data['tracing'] == 'requested'):
                 config = {'run_id': UUID(request_id), 'metadata': {'request_id': request_id}}
-                final_state = build_sql_graph(create_sql_model(model), record).invoke(state, config=config)
+                final_state = build_sql_graph(model, record).invoke(state, config=config)
             result = final_state['result']
             model_error = final_state.get('model_error')
     except BaseException as error:
@@ -171,7 +170,9 @@ def run_sql(
         raise
     finally:
         # record the final result and any failure information
-        record.finish(failure, error_type=model_error)
+        record.finish(failure, error_type=model_error or (
+            result.get('reason') if result['outcome'] == 'failure' else None
+        ))
         saved_result = record.save_result(RUN_DIRECTORY, result)
 
     return saved_result

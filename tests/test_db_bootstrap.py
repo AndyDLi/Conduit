@@ -25,6 +25,15 @@ class BootstrapTests(unittest.TestCase):
         self.db = psycopg.connect(dbname=name, connect_timeout=5)
         self.addCleanup(self.db.close)
 
+    def test_embedding_column_supports_hosted_vectors(self):
+        module.bootstrap(self.db)
+        with self.db.transaction():
+            dimensions = self.db.execute("""
+                SELECT atttypmod FROM pg_attribute
+                WHERE attrelid = 'public.passage_embeddings'::regclass AND attname = 'embedding'
+            """).fetchone()[0]
+        self.assertEqual(dimensions, 1536)
+
     def test_fresh_schema_and_nullable_records(self):
         result = module.bootstrap(self.db)
         self.assertTrue(result['pgvector'])
