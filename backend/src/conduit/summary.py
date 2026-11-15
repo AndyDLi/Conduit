@@ -43,7 +43,6 @@ def build_prompt(question: str, document: dict, passages: list[dict], reference_
         'passages': [{'citation_id': item['citation_id'], 'text': item['text']} for item in passages],
     }
     
-    # build the prompt with instructions, complete detailed examples, and the actual request data 
     return (
         'Summarize ACTUAL REQUEST only. Keep facts, unknowns, conflicts, source wording and action timing. '
         'Preserve recommendation wording. Cite only passages whose text supports the attached claim. '

@@ -226,7 +226,6 @@ def run_sql_candidate(
 
     try:
         try:
-            # build the SQL prompt to send to the model
             prompt = build_sql_prompt(question, account_id, reference_date)
         except SqlPromptTooLong:
             result['reason'] = 'prompt_too_long'

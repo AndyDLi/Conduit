@@ -5,7 +5,7 @@ import psycopg
 from psycopg.rows import dict_row
 
 from .corpus.generate import VERSIONS
-from .db.connection import connect
+from .db.connection import configure_source_read, connect
 from .embeddings import INPUT_FORMAT, MODEL_TAG, IndexingError, create_embeddings, embed_text, embedding_metrics
 from .model import ProviderFailure
 from .seed.generate import REFERENCE_DATE
@@ -36,12 +36,6 @@ def _valid_text(value: object, max_length: int) -> bool:
     return True
 
 
-def _bound_read(connection: psycopg.Connection) -> None:
-    connection.execute('SET TRANSACTION READ ONLY')
-    connection.execute("SET LOCAL statement_timeout = '2s'")
-    connection.execute("SET LOCAL lock_timeout = '2s'")
-
-
 def _resolve_scope(connection: psycopg.Connection, scope: dict) -> dict | None:
     # if account_id is provided, it exists in the database
     account_id, document_id = scope['account_id'], scope['document_id']
@@ -63,7 +57,8 @@ def _resolve_scope(connection: psycopg.Connection, scope: dict) -> dict | None:
         if source_date > scope['reference_date']: # adheres to the reference_date
             return _stop('insufficient_evidence', 'document_not_available')
         scope['account_id'] = owner
-
+    
+    # stop if there are no eligible passages for the account_id, document_id, and reference_date
     if not connection.execute(f'SELECT EXISTS ({_SCOPED_PASSAGES})', scope).fetchone()[0]:
         return _stop('insufficient_evidence', 'no_eligible_passages')
     return None
@@ -142,7 +137,7 @@ def retrieve_evidence(
     try:
         with connection:
             with connection.transaction():
-                _bound_read(connection)
+                configure_source_read(connection)
                 terminal = _resolve_scope(connection, scope)
             if terminal is not None:
                 return terminal
@@ -155,7 +150,7 @@ def retrieve_evidence(
             except IndexingError:
                 return _stop('failure', 'invalid_query_embedding')
             with connection.transaction():
-                _bound_read(connection)
+                configure_source_read(connection)
                 passages = _rank_passages(connection, scope, vector)
     except psycopg.Error:
         return _stop('failure', 'database_failed')

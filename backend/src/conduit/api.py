@@ -149,6 +149,8 @@ def _serve(workflow: str, run: Callable[..., dict], body: SqlRequest) -> JSONRes
                 payload['interpreted_filters'] = excerpts.filters
                 payload['explanation'] = _sql_explanation(result)
                 payload = RESULT_JSON.dump_python(payload, mode='json')
+        
+        # handle quota-related failures with a 429 and a Retry-After header if applicable
         message = QUOTA_MESSAGES.get(result.get('reason'))
         if result['outcome'] == 'failure' and message is not None:
             delay = result.get('retry_after')
@@ -218,7 +220,7 @@ def documents(
     limit: LookupLimit = 50,
     offset: LookupOffset = 0,
 ) -> JSONResponse:
-    # serve the list of documents for the specified account and reference date
+    # serve the list of documents for the specified account id and reference date
     return _serve_lookup(
         source_lookup.list_documents,
         missing_reason='account_not_found',
@@ -235,7 +237,7 @@ def source(
     citation_id: CitationId,
     reference_date: LookupDate = DEFAULT_REFERENCE_DATE,
 ) -> JSONResponse:
-    # serve the passage for the specified account, citation, and reference date
+    # serve the passage for the specified account id, document id, passage number, and reference date
     document_id, _, number = citation_id.rpartition(':p')
     passage_number = int(number)
     if not document_id.strip() or passage_number > 2_147_483_647:

@@ -15,7 +15,7 @@ from typing import TypedDict
 from langgraph.graph import END, START, StateGraph
 
 from .corpus.generate import MAX_CHARACTERS
-from .db.connection import connect
+from .db.connection import configure_source_read, connect
 from .model import (
     MAX_PROMPT_BYTES,
     RUN_DIRECTORY,
@@ -62,9 +62,7 @@ def load_document(state: dict) -> dict:
     with connection:
         with connection.transaction():
             # open a read-only transaction with a short timeout
-            connection.execute('SET TRANSACTION READ ONLY')
-            connection.execute("SET LOCAL statement_timeout = '2s'")
-            connection.execute("SET LOCAL lock_timeout = '2s'")
+            configure_source_read(connection)
             
             # ensure the document header exists and is associated with the expected account_id and reference_date
             header = connection.execute(

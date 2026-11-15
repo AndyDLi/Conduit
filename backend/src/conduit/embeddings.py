@@ -97,7 +97,7 @@ def _embed_passages(connection, pending: list[tuple], identity: tuple, result: d
     if not pending or not limit:
         return
 
-    # resume the staging build and commit each validated vector before sending the next passage
+    # process a batch of up to 'limit' passages, immediately committing each embedded vector to the staging table
     with create_embeddings() as client:
         for document, number, text in pending[:limit]:
             started = perf_counter()
@@ -121,13 +121,18 @@ def _publish(connection, expected: dict, identity: tuple, keys: set) -> None:
             LOCK TABLE public.documents, public.document_passages, public.passage_embeddings,
                        conduit_embedding_work.passage_embeddings_staged IN SHARE ROW EXCLUSIVE MODE
         """)
+        
+        # verify the source tables and staged vectors match the expected configuration and are complete
         _check_sources(connection, expected)
         if _staged_keys(connection, identity, keys) != keys:
             raise IndexingError('Staged index is incomplete. Resume the build before publication.')
+        
         dimensions, = connection.execute("""
             SELECT atttypmod FROM pg_attribute
             WHERE attrelid = 'public.passage_embeddings'::regclass AND attname = 'embedding'
         """).fetchone()
+        
+        # validate the legacy index is complete and compatible with rollback
         if dimensions == 384:
             old = connection.execute("""
                 SELECT document_id, passage_number, model_tag, model_digest, corpus_version
@@ -144,8 +149,12 @@ def _publish(connection, expected: dict, identity: tuple, keys: set) -> None:
             ).fetchone()[0]
         ):
             raise IndexingError('Serving embedding table has an unexpected schema or index.')
+        
+        # checks if passage_embeddings table exists in conduit_embedding_work, indicating an existing backup
         if connection.execute("SELECT to_regclass('conduit_embedding_work.passage_embeddings')").fetchone()[0]:
             raise IndexingError('An embedding backup already exists. Check which index is serving.')
+        
+        # relocates the current serving index out of public and promotes the staged index to public
         connection.execute('ALTER TABLE public.passage_embeddings SET SCHEMA conduit_embedding_work')
         connection.execute('ALTER TABLE conduit_embedding_work.passage_embeddings_staged SET SCHEMA public')
         connection.execute('ALTER TABLE public.passage_embeddings_staged RENAME TO passage_embeddings')
@@ -161,7 +170,8 @@ def index_passages(
         raise IndexingError('Indexing requires an idle database connection.')
     if not 1 <= limit <= MAX_BUILD_ATTEMPTS:
         raise IndexingError('The attempt limit must be between 1 and 900.')
-
+    
+    # load data records and manifest metadata from the versioned corpus artifacts, formatting each passage
     records, manifest = read_dataset(directory, columns=COLUMNS, versions=VERSIONS)
     expected = {table: sorted(tuple(row[key] for key in columns) for row in records[table])
                 for table, columns in COLUMNS.items()}
@@ -198,21 +208,26 @@ def index_passages(
             ).fetchone()[0]:
                 if publish:
                     raise IndexingError('Build the staged index before publication.')
+                # creates the staging table for the new embedding index
                 create_embedding_table(connection, 'conduit_embedding_work', 'passage_embeddings_staged')
             staged = _staged_keys(connection, identity, keys)
         result['existing_vectors'] = len(staged)
+        
+        # promote the staged index to public if requested
         if publish:
             result['stage'] = 'publish'
             _publish(connection, expected, identity, keys)
             result.update(status='indexed', stage='complete')
             return
-
+        
+        # embed any remaining passages not already staged, committing each vector to the staging table
         result['stage'] = 'embedding'
         _embed_passages(connection, [row for row in passages if row[:2] not in staged], identity, result, limit)
         result['status'] = 'ready' if len(staged) + result['committed_vectors'] == len(keys) else 'staged'
     finally:
         if not connection.closed:
             with connection.transaction():
+                # release the advisory lock to prevent deadlocks
                 connection.execute("SELECT pg_advisory_unlock(hashtext('conduit-embedding-build'))")
 
 

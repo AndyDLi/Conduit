@@ -46,6 +46,7 @@ def _terminal_result(outcome: str, reason: str) -> dict:
     return dict(workflow='rag', outcome=outcome, reason=reason, answer=None, sources=[])
 
 
+# complete worked examples to illustrate the expected input-output behavior of the RAG workflow
 _WORKED_EXAMPLES = """WORKED EXAMPLES
 Each example uses invented passages. Answer the request using its own passages and citation IDs.
 
@@ -132,7 +133,6 @@ def _build_prompt(question: str, scope: dict, passages: list[dict]) -> str:
         passages=[{key: item[key] for key in ('citation_id', 'source_date', 'text')} for item in passages],
     )
     
-    # enforce strict evidentiary rules
     return (
         'Answer the question directly using only the dated passages. First check whether any passage addresses '
         'the specific question. If none does, return {"claims":[],"missing_evidence":"The passages do not '

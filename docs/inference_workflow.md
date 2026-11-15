@@ -29,9 +29,7 @@ for clarification. Conduit validates the query before connecting as the restrict
 reader. An empty result still counts as an answer and keeps its column metadata.
 [SQL workflow](../backend/src/conduit/sql_workflow.py)
 
-An undefined column or grouping error allows one repair if a generation attempt remains. The model gets the original context, failed
-SQL, and a fixed hint. The revised query goes through the same checks. If the model states both
-contract and account value as possible bases for a threshold, Conduit can turn that clarification
+An undefined column or grouping error allows one repair if a generation attempt remains. The model gets the original context, failed SQL, and a fixed hint. The revised query goes through the same checks. If the model states both contract and account value as possible bases for a threshold, Conduit can turn that clarification
 into a direct question. The run record keeps the raw reply.
 
 SQL and repair use the shared 16 KiB UTF-8 prompt limit. SQL allows up to 1,024 output tokens
@@ -58,7 +56,7 @@ account. The graph uses the same scope checks as standalone retrieval.
 
 ## Local HTTP Service
 
-- `GET /health` checks that the API is running without contacting PostgreSQL or either provider.
+- `GET /health` checks that the API is running without contacting PostgreSQL or Gemini.
 - `POST /sql` returns the executed query, typed rows, ordered columns, filters, and a short explanation
   of what the rows mean and whether the result was truncated.
 - `POST /summary` returns facts, concerns, actions, and cited passages. If `document_id` is missing,
@@ -74,9 +72,7 @@ America/New_York.
 The `outcome` field distinguishes answers, clarifications, and insufficient evidence (200) from
 rejections (422) and failures (500). Provider limits return 429, with a generation or embedding
 reason and a readable message. A reliable retry delay appears in the `Retry-After` header.
-The API runs one workflow at a time and returns 503 with
-`inference_busy` when another is running. Use `request_id` to find the record under `data/runs/`.
-If the save fails, `record_error` reports it alongside the outcome.
+The API runs one workflow at a time and returns 503 with `inference_busy` when another is running. Use `request_id` to find the record under `data/runs/`. If the save fails, `record_error` reports it alongside the outcome.
 
 ### Account and Source Lookups
 
@@ -100,7 +96,7 @@ format and default as the workflows.
 Lookups read PostgreSQL directly and stay available while inference is busy. Invalid lookup
 inputs return 422 with `invalid_request`. Database failures return 500 with `database_failed`.
 
-## Hosted generation
+## Hosted Generation
 
 SQL, summary, and RAG use Gemini 4 Hydrogen through LangChain's ChatGoogleGenerativeAI
 with low thinking. Each generation attempt sends one HTTP request. SQL can make a second
@@ -116,21 +112,15 @@ with billing disabled and send only synthetic project data. The shared 16 KiB UT
 limit applies to SQL, summary, and RAG. Summary still rejects source documents over 4,000
 characters. Summary and RAG allow up to 1,536 output tokens per attempt.
 
-Run the existing model smoke with `python -m conduit.model`. Start the HTTP service with
-`python -m uvicorn conduit.api:app --host 127.0.0.1 --port 8000` after the matching index is
-ready. Use the existing local PostgreSQL settings and `backend/src` on `PYTHONPATH`.
+## Index the Existing Passages
 
-## Index the existing passages
+The current Conduit database serves the verified Gemini index. The following procedure applies
+when building an index for another database.
 
 The indexer compares the loaded source rows with the versioned corpus. It calls the Gemini
 Developer API with Gemini Embedding 2 to create one 1,536-dimensional vector per passage.
 A passage input includes its title and text. PostgreSQL saves each validated vector by passage
-key in a private staging table. The indexer resumes matching staged keys across quota windows.
-
-Use `python -m conduit.embeddings --limit N` with the remaining approved quota to build or
-resume. After all 2,400 keys are staged, pause RAG traffic and run
-`python -m conduit.embeddings --publish` to validate and swap the complete index in one
-transaction. An existing legacy index is preserved in the private schema for rollback.
+key in a private staging table. After all 2,400 keys are staged, publish the complete index.
 
 ## Retrieve Scoped Passages
 
@@ -150,7 +140,9 @@ LangGraph creates graph/node spans, and LangChain creates the model span automat
 
 To debug a request, find its root, inspect the selected evidence and exact model prompt, then follow the model response into validation and the final outcome. A successful model span can still produce an invalid summary. Use provider-reported token usage and count each model attempt once. Missing usage means unknown, never zero.
 
-Tracing requires explicit `LANGSMITH_TRACING=true`, a private key and the configured destination shown in [the environment example](../backend/.env.example). Missing credentials or unavailable/quota-limited delivery allow local execution without repeating inference.
+Tracing requires `LANGSMITH_TRACING=true` and a private `LANGSMITH_API_KEY`. The SDK supplies the
+standard endpoint. To trace to a LangSmith agent, set both `LANGSMITH_AGENT_ID` and
+`LANGSMITH_AGENT_ENVIRONMENT` to the actual destination.
 
 ## Local Run Records
 

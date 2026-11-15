@@ -28,21 +28,19 @@ ChatModel = ChatGoogleGenerativeAI
 
 
 class InvalidModelResponse(ValueError):
-    def __init__(self, response: AIMessage | None = None):
+    def __init__(self):
         super().__init__('Model returned an invalid or incomplete text response.')
-        self.response = response
 
 
 class ProviderFailure(RuntimeError):
-    def __init__(self, reason: str, *, retry_after: int | None = None, quota: bool = False):
+    def __init__(self, reason: str, *, retry_after: int | None = None):
         super().__init__(reason)
         self.reason = reason
         self.retry_after = retry_after
-        self.quota = quota
 
     def result(self, workflow: str) -> dict:
         result = dict(workflow=workflow, outcome='failure', reason=self.reason)
-        if self.quota and self.retry_after is not None:
+        if self.retry_after is not None:
             result['retry_after'] = self.retry_after
         return result
 
@@ -51,6 +49,8 @@ def provider_failure(error: Exception, stage: str) -> ProviderFailure:
     if isinstance(error.__cause__, GoogleAPIError):
         error = error.__cause__
     status = getattr(error, 'status_code', None) or getattr(error, 'code', None)
+    
+    # handle rate limiting and quota exhaustion errors with retry information
     if status == 429:
         details = getattr(error, 'details', None) or getattr(error, 'body', None) or {}
         details = details.get('error', details) if isinstance(details, dict) else {}
@@ -72,8 +72,9 @@ def provider_failure(error: Exception, stage: str) -> ProviderFailure:
                     break
         return ProviderFailure(
             f'{stage}_daily_quota_exhausted' if daily else f'{stage}_rate_limited',
-            retry_after=retry_after, quota=True,
+            retry_after=retry_after,
         )
+    
     if status in (401, 403):
         return ProviderFailure(f'{stage}_authentication_failed')
     if isinstance(error, TimeoutException):
@@ -99,7 +100,6 @@ class _Gemini(ChatGoogleGenerativeAI):
 
 
 def create_model() -> ChatModel:
-    # configure a nonstreaming model and leave retries to the request's attempt limit
     key = os.environ.get('GEMINI_API_KEY', '').strip()
     if not key or key.startswith('replace_with_'):
         raise ProviderFailure('generation_authentication_failed')
@@ -159,7 +159,7 @@ def _invoke(
     finally:
         attempt['model_seconds'] = perf_counter() - started
 
-    # validate the response to ensure it is a complete, usable text answer
+    # extract the finish reason and record the response text, usage, and metadata
     finish = response.response_metadata.get('finish_reason')
     finish = getattr(finish, 'name', finish)
     attempt['response_text'] = response.text
@@ -171,6 +171,8 @@ def _invoke(
     ):
         attempt['error'] = 'generation_refused'
         raise ProviderFailure('generation_refused')
+    
+    # validate the response is a complete, usable text output
     if (
         finish not in ('STOP', 'stop')
         or not response.text.strip()
@@ -179,7 +181,7 @@ def _invoke(
         or 'function_call' in response.additional_kwargs
     ):
         attempt['error'] = 'invalid_model_response'
-        raise InvalidModelResponse(response)
+        raise InvalidModelResponse()
     return response.model_copy(update={'content': response.text})
 
 
@@ -219,14 +221,13 @@ def main() -> int:
         record.finish()
         print(response.text)
         status = 0
-    except (ProviderFailure, InvalidModelResponse, ValueError) as error:
+    except (ProviderFailure, ValueError) as error:
         record.finish(error)
         print(str(error), file=sys.stderr)
     except BaseException as error:
         record.finish(error)
         raise
     finally:
-        record.finish()
         try:
             saved = record.save(RUN_DIRECTORY)
             print(f'Local run record: {saved}', file=sys.stderr)
