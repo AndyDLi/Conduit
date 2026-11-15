@@ -6,7 +6,6 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-MAX_SUMMARY_PROMPT_BYTES = 4608
 NonblankText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
@@ -44,7 +43,6 @@ def build_prompt(question: str, document: dict, passages: list[dict], reference_
         'passages': [{'citation_id': item['citation_id'], 'text': item['text']} for item in passages],
     }
     
-    # build the prompt with instructions, complete detailed examples, and the actual request data 
     return (
         'Summarize ACTUAL REQUEST only. Keep facts, unknowns, conflicts, source wording and action timing. '
         'Preserve recommendation wording. Cite only passages whose text supports the attached claim. '

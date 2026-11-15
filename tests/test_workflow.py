@@ -14,13 +14,13 @@ import warnings
 
 import httpx
 from langsmith import Client as TraceClient
-from ollama import Client
 import psycopg
 from psycopg import sql
 
 from conduit.db.bootstrap import bootstrap
 from conduit.db.connection import connect
-from conduit.model import MODEL, InvalidModelResponse, create_model
+from conduit.model import MAX_PROMPT_BYTES, InvalidModelResponse, ProviderFailure
+from test_model import gemini_model, gemini_response
 from conduit.run_record import RunRecord
 from conduit import workflow
 
@@ -66,13 +66,9 @@ class WorkflowFixture(unittest.TestCase):
                 raise self.response
             return self.response
 
-        def client(**kwargs):
-            native = Client(**kwargs, transport=httpx.MockTransport(respond))
-            self.addCleanup(native.close)
-            return native
-
-        self.enterContext(patch('langchain_ollama.chat_models.Client', side_effect=client))
-        self.model = create_model()
+        self.model = gemini_model(respond)
+        self.addCleanup(self.model.client.close)
+        self.enterContext(patch('conduit.model.create_model', return_value=self.model))
         self.trace_client = TraceClient(api_url='http://127.0.0.1:1', api_key='test-key',
                                         auto_batch_tracing=False, info={'version': 'test'})
         self.addCleanup(self.trace_client.close)
@@ -82,10 +78,7 @@ class WorkflowFixture(unittest.TestCase):
         return workflow.run_summary(**dict(self.state, model=self.model, **changes))
 
     def completion(self, text, reason='stop'):
-        return httpx.Response(200, json={
-            'model': MODEL, 'message': {'role': 'assistant', 'content': text},
-            'done': True, 'done_reason': reason, 'prompt_eval_count': 19, 'eval_count': 6,
-        })
+        return gemini_response(text, reason, input_tokens=19, output_tokens=6)
 
 
 class DatabaseWorkflowFixture(WorkflowFixture):
@@ -182,7 +175,7 @@ class GraphTests(DatabaseWorkflowFixture):
         self.assertEqual([source['citation_id'] for source in result['sources']], ['D1:p1', 'D1:p2'])
         self.assertEqual(len(self.requests), 1)
         self.assertEqual(len(record.data['attempts']), 1)
-        self.assertNotIn('OTHER_', json.loads(self.requests[0].content)['messages'][0]['content'])
+        self.assertNotIn('OTHER_', json.loads(self.requests[0].content)['contents'][0]['parts'][0]['text'])
 
     def test_early_outcomes_and_full_prompt_overflow_never_invoke_model(self):
         for state in [dict(self.state, document_id=None), dict(self.state, document_id='D3'),
@@ -195,15 +188,16 @@ class GraphTests(DatabaseWorkflowFixture):
             self.db.execute("UPDATE document_passages SET text=%s WHERE document_id='D1' AND passage_number=1",
                             ('é' * 2000,))
         record = RunRecord('summary')
-        result = workflow.build_summary_graph(self.model, record).invoke(self.state)['result']
+        with patch('conduit.workflow.MAX_PROMPT_BYTES', 4608):
+            result = workflow.build_summary_graph(self.model, record).invoke(self.state)['result']
         self.assertEqual(result['outcome'], 'rejected')
         self.assertEqual(record.data['attempts'], [])
         self.assertEqual(self.requests, [])
 
-    def test_summary_prompt_accepts_4608_bytes_and_rejects_one_more(self):
+    def test_summary_prompt_accepts_shared_byte_limit_and_rejects_one_more(self):
         loaded = workflow.load_document(self.state)
         base = workflow.build_prompt('', loaded['document'], loaded['passages'], self.state['reference_date'])
-        pairs, extra = divmod(4608 - len(base.encode('utf-8')), 2)
+        pairs, extra = divmod(MAX_PROMPT_BYTES - len(base.encode('utf-8')), 2)
         question = 'é' * pairs + 'x' * extra
 
         record = RunRecord('summary')
@@ -211,7 +205,7 @@ class GraphTests(DatabaseWorkflowFixture):
         self.assertEqual(result['outcome'], 'answer')
         attempt, = record.data['attempts']
         prompt = attempt['prompt']
-        self.assertEqual(len(prompt.encode('utf-8')), 4608)
+        self.assertEqual(len(prompt.encode('utf-8')), MAX_PROMPT_BYTES)
         self.assertEqual(json.loads(prompt.split('\nACTUAL REQUEST:\n', 1)[1])['question'], question)
 
         overflow = RunRecord('summary')
@@ -220,18 +214,16 @@ class GraphTests(DatabaseWorkflowFixture):
         self.assertEqual(overflow.data['attempts'], [])
         self.assertEqual(len(self.requests), 1)
 
-    def test_default_summary_uses_a_240_second_read_timeout(self):
-        prepared = workflow.create_summary_model()
+    def test_default_summary_uses_a_bounded_hosted_timeout(self):
         record = RunRecord('summary')
-        result = workflow.build_summary_graph(prepared, record).invoke(self.state)['result']
+        result = workflow.build_summary_graph(None, record).invoke(self.state)['result']
         self.assertEqual(result['outcome'], 'answer')
-        self.assertEqual(self.requests[0].extensions['timeout']['read'], 240)
-        self.assertEqual(self.requests[0].extensions['timeout']['connect'], 3)
+        self.assertEqual(self.requests[0].extensions['timeout']['read'], 120)
 
     def test_model_json_and_citation_failures_stop_after_one_attempt(self):
         wrong_citation = deepcopy(self.answer)
         wrong_citation['facts'][0]['citations'] = ['D2:p1']
-        for response, exception in [(httpx.ReadTimeout('private-detail'), httpx.ReadTimeout),
+        for response, exception in [(httpx.ReadTimeout('private-detail'), ProviderFailure),
                                     (self.completion('not JSON'), ValueError),
                                     (self.completion('partial', 'length'), InvalidModelResponse),
                                     (self.completion(json.dumps(wrong_citation)), ValueError)]:
@@ -243,18 +235,14 @@ class GraphTests(DatabaseWorkflowFixture):
             self.assertEqual(len(self.requests), 1)
             self.assertEqual(len(record.data['attempts']), 1)
 
-    def test_summary_model_uses_768_tokens_and_json_schema_without_changing_smoke_model(self):
-        prepared = workflow.create_summary_model(self.model)
+    def test_summary_sends_a_response_schema_and_bounded_output_budget(self):
         record = RunRecord('summary')
-        workflow.build_summary_graph(prepared, record).invoke(self.state)
-        payload = json.loads(self.requests[0].content)
-        self.assertEqual(payload['options']['num_predict'], 768)
-        self.assertEqual(payload['options']['num_ctx'], 4096)
-        self.assertEqual(self.requests[0].extensions['timeout']['read'], 120)
-        self.assertIs(payload['stream'], False)
-        self.assertEqual(set(payload['format']['properties']), {'facts', 'concerns', 'actions'})
-        self.assertEqual(record.data['attempts'][0]['settings']['format'], payload['format'])
-        self.assertEqual(self.model.num_predict, 128)
+        workflow.build_summary_graph(self.model, record).invoke(self.state)
+        payload = json.loads(self.requests[0].content)['generationConfig']
+        self.assertEqual(payload['maxOutputTokens'], 1536)
+        self.assertEqual(payload['responseMimeType'], 'application/json')
+        self.assertEqual(set(payload['responseJsonSchema']['properties']), {'facts', 'concerns', 'actions'})
+        self.assertEqual(record.data['attempts'][0]['settings']['max_tokens'], 1536)
 
 
 class RequestTests(DatabaseWorkflowFixture):
@@ -280,7 +268,10 @@ class RequestTests(DatabaseWorkflowFixture):
         self.assertEqual(result['outcome'], 'failure')
         self.assertNotIn('private-', json.dumps(result))
         saved = json.loads(Path(result['run_record_path']).read_text())
-        self.assertEqual(saved['error'], 'ReadTimeout')
+        self.assertEqual(result['reason'], 'generation_timeout')
+        self.assertIsNone(result['summary'])
+        self.assertEqual(result['sources'], [])
+        self.assertEqual(saved['attempts'][0]['error'], 'generation_timeout')
         self.assertIsNone(saved['attempts'][0]['usage_metadata'])
         with patch('conduit.workflow.connect', side_effect=RuntimeError('private-database-detail')):
             result = self.run_request()

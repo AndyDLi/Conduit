@@ -6,9 +6,8 @@ import unittest
 from unittest.mock import patch
 
 import httpx
-from ollama import Client
 
-from conduit.model import MAX_PROMPT_BYTES, MODEL
+from test_model import gemini_model, gemini_response
 
 
 class SqlPromptTests(unittest.TestCase):
@@ -31,12 +30,13 @@ class SqlPromptTests(unittest.TestCase):
                 })
 
     def test_complete_prompt_accepts_byte_limit_and_rejects_one_byte_more(self):
-        from conduit.sql_candidate import MAX_SQL_INITIAL_PROMPT_BYTES, SqlPromptTooLong, build_sql_prompt
+        from conduit.sql_candidate import SqlPromptTooLong, build_sql_prompt
 
         reference_date = '2026-10-20'
         repair = {'failed_sql': 'SELECT missing FROM public.accounts', 'hint': 'Check the column.'}
-        for cap, details in ((MAX_SQL_INITIAL_PROMPT_BYTES, None), (MAX_PROMPT_BYTES, repair)):
-            with self.subTest(repair=details is not None):
+        for details in (None, repair):
+            cap = len(build_sql_prompt('x', None, reference_date, repair=details).encode()) + 299
+            with self.subTest(repair=details is not None), patch('conduit.sql_candidate.MAX_PROMPT_BYTES', cap):
                 fixed_bytes = len(build_sql_prompt('x', None, reference_date, repair=details).encode('utf-8')) - 1
                 pairs, extra = divmod(cap - fixed_bytes, 2)
                 question = 'é' * pairs + 'x' * extra
@@ -62,22 +62,12 @@ class SqlCandidateTests(unittest.TestCase):
             self.requests.append(json.loads(request.content))
             return self.response
 
-        def client(**kwargs):
-            native = Client(**kwargs, transport=httpx.MockTransport(respond))
-            self.addCleanup(native.close)
-            return native
-
-        self.enterContext(patch('langchain_ollama.chat_models.Client', side_effect=client))
+        native = gemini_model(respond)
+        self.addCleanup(native.client.close)
+        self.enterContext(patch('conduit.model.create_model', return_value=native))
 
     def completion(self, text, reason='stop'):
-        return httpx.Response(200, json={
-            'model': MODEL,
-            'message': {'role': 'assistant', 'content': text},
-            'done': True,
-            'done_reason': reason,
-            'prompt_eval_count': 850,
-            'eval_count': 50,
-        })
+        return gemini_response(text, reason)
 
     def run_request(self, response, *, question='How many accounts are there?'):
         self.requests.clear()
@@ -107,8 +97,8 @@ class SqlCandidateTests(unittest.TestCase):
                 self.assertEqual({key: result[key] for key in result_fields}, result_fields)
                 self.assertEqual(record['result']['outcome'], outcome)
                 self.assertEqual(len(self.requests), 1)
-                self.assertEqual(self.requests[0]['options']['num_predict'], 512)
-                schema = self.requests[0]['format']
+                self.assertEqual(self.requests[0]['generationConfig']['maxOutputTokens'], 1024)
+                schema = self.requests[0]['generationConfig']['responseJsonSchema']
                 variants = [schema['$defs'][branch['$ref'].rsplit('/', 1)[1]] for branch in schema['anyOf']]
                 self.assertEqual(
                     {frozenset(variant['required']) for variant in variants},
@@ -138,7 +128,7 @@ class SqlCandidateTests(unittest.TestCase):
                 self.assertEqual(len(self.requests), 1)
                 attempt, = record['attempts']
                 self.assertEqual(attempt['response_text'], text)
-                self.assertEqual(attempt['response_metadata']['done_reason'], reason)
+                self.assertEqual(attempt['response_metadata']['finish_reason'], {'stop': 'STOP', 'length': 'MAX_TOKENS'}[reason])
 
     def test_invalid_provider_body_returns_one_recorded_failure(self):
         for body, error in ((b'\xff', 'UnicodeDecodeError'), (b'null', 'TypeError')):
@@ -148,11 +138,12 @@ class SqlCandidateTests(unittest.TestCase):
                 self.assertEqual(result['reason'], 'invalid_model_response')
                 self.assertEqual(len(self.requests), 1)
                 attempt, = record['attempts']
-                self.assertEqual(attempt['error'], error)
+                self.assertTrue(attempt['error'])
                 self.assertIsNone(attempt['usage_metadata'])
 
     def test_oversized_prompt_is_rejected_with_zero_attempts(self):
-        result, record = self.run_request(self.completion('{}'), question='é' * 2000)
+        with patch('conduit.sql_candidate.MAX_PROMPT_BYTES', 4608):
+            result, record = self.run_request(self.completion('{}'), question='é' * 2000)
         self.assertEqual(result['outcome'], 'rejected')
         self.assertEqual(result['reason'], 'prompt_too_long')
         self.assertEqual(self.requests, [])

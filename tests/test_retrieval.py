@@ -3,8 +3,10 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
+import httpx
+from google.genai.errors import ClientError
+from google.genai.types import ContentEmbedding, EmbedContentResponse
 import psycopg
-from ollama import EmbedResponse, ResponseError
 from psycopg import sql
 
 from conduit import retrieval
@@ -13,7 +15,7 @@ from conduit.db.connection import connect
 
 
 QUERY = 'What did the account report?'
-MATCH = [1.0] + [0.0] * 383
+MATCH = [1.0] + [0.0] * 1535
 
 
 class RetrievalTests(unittest.TestCase):
@@ -29,10 +31,9 @@ class RetrievalTests(unittest.TestCase):
         self.addCleanup(self.db.close)
         bootstrap(self.db)
         self.enterContext(patch.object(retrieval, 'connect', side_effect=lambda: psycopg.connect(dbname=name)))
-        self.digest = self.enterContext(patch.object(retrieval, 'get_model_digest', return_value='test-digest'))
-        client = self.enterContext(patch.object(retrieval, 'Client', autospec=True)).return_value
-        self.embed = client.embed
-        self.embed.return_value = EmbedResponse(model='all-minilm:l6-v2', embeddings=[MATCH])
+        client = self.enterContext(patch.object(retrieval, 'create_embeddings')).return_value.__enter__.return_value
+        self.embed = client.models.embed_content
+        self.embed.return_value = EmbedContentResponse(embeddings=[ContentEmbedding(values=MATCH)])
 
         with self.db.transaction():
             self.db.execute("INSERT INTO accounts VALUES ('A1', 'Delta Air Lines', NULL),"
@@ -44,9 +45,9 @@ class RetrievalTests(unittest.TestCase):
                     ('D3', 'A1', 'Future note', 'account_note', '2026-10-21'),
                     ('D4', 'A2', 'Different Delta', 'account_note', '2026-10-19')
             """)
-            self.add_passage('D1', 1, 'The reporting issue is still open.', [1.0, 1.0] + [0.0] * 382)
-            self.add_passage('D1', 2, 'The team ordered lunch.', [0.0, 1.0] + [0.0] * 382)
-            self.add_passage('D1', 3, 'The customer asked about reporting.', [1.0, -1.0] + [0.0] * 382)
+            self.add_passage('D1', 1, 'The reporting issue is still open.', [1.0, 1.0] + [0.0] * 1534)
+            self.add_passage('D1', 2, 'The team ordered lunch.', [0.0, 1.0] + [0.0] * 1534)
+            self.add_passage('D1', 3, 'The customer asked about reporting.', [1.0, -1.0] + [0.0] * 1534)
             self.add_passage('D2', 1, 'The reporting issue was marked resolved.', MATCH)
             self.add_passage('D3', 1, 'Future reporting update.', MATCH)
             self.add_passage('D4', 1, 'The other Delta reported a problem.', MATCH)
@@ -54,7 +55,7 @@ class RetrievalTests(unittest.TestCase):
     def add_passage(self, document_id, number, text, vector):
         self.db.execute('INSERT INTO document_passages VALUES (%s, %s, %s)', (document_id, number, text))
         self.db.execute("""
-            INSERT INTO passage_embeddings VALUES (%s, %s, %s::vector, 'all-minilm:l6-v2', 'test-digest', 'corpus-v2')
+            INSERT INTO passage_embeddings VALUES (%s, %s, %s::vector, 'gemini-embedding-2', 'qa-v1', 'test-snapshot', 'corpus-v2')
         """, (document_id, number, json.dumps(vector)))
 
     def test_account_scope_excludes_better_matches_and_ranks_original_passages(self):
@@ -76,8 +77,8 @@ class RetrievalTests(unittest.TestCase):
             self.assertEqual((passage['title'], passage['source_date'], passage['text']),
                              (source[0], source[1].isoformat(), source[2]))
         self.embed.assert_called_once()
-        self.assertEqual(self.embed.call_args.kwargs['input'], QUERY)
-        self.assertIs(self.embed.call_args.kwargs['truncate'], False)
+        self.assertEqual(self.embed.call_args.kwargs['contents'], 'task: question answering | query: ' + QUERY)
+        self.assertEqual(self.embed.call_args.kwargs['config'].output_dimensionality, 1536)
 
     def test_selected_document_supplies_owner_and_excludes_better_account_match(self):
         result = retrieval.retrieve_evidence(QUERY, document_id='D1')
@@ -98,7 +99,6 @@ class RetrievalTests(unittest.TestCase):
                 result = retrieval.retrieve_evidence(QUERY, **selections)
                 self.assertEqual((result['outcome'], result['reason'], result['passages']), (outcome, reason, []))
         self.embed.assert_not_called()
-        self.digest.assert_not_called()
 
     def test_invalid_request_is_rejected_before_scope_lookup(self):
         with patch.object(retrieval, 'connect') as connect_db:
@@ -123,7 +123,7 @@ class RetrievalTests(unittest.TestCase):
         self.assertEqual([p['passage_number'] for p in result['passages']], list(range(4, 16)))
 
     def test_missing_or_incompatible_vector_fails_without_partial_passages(self):
-        self.db.execute("UPDATE passage_embeddings SET model_digest = 'stale' WHERE document_id = 'D2'")
+        self.db.execute("UPDATE passage_embeddings SET input_format = 'stale' WHERE document_id = 'D2'")
         result = retrieval.retrieve_evidence(QUERY, account_id='A1')
         self.assertEqual((result['outcome'], result['reason'], result['passages']),
                          ('failure', 'index_incomplete_or_incompatible', []))
@@ -134,32 +134,34 @@ class RetrievalTests(unittest.TestCase):
         self.assertEqual((result['outcome'], result['reason'], result['passages']),
                          ('failure', 'index_incomplete_or_incompatible', []))
 
-    def test_context_overflow_rejects_the_whole_question(self):
-        self.embed.side_effect = ResponseError('the input length exceeds the context length', 400)
+    def test_mixed_source_snapshots_cannot_be_ranked(self):
+        self.db.execute("UPDATE passage_embeddings SET source_snapshot = 'another' WHERE document_id = 'D2'")
         result = retrieval.retrieve_evidence(QUERY, account_id='A1')
         self.assertEqual((result['outcome'], result['reason'], result['passages']),
-                         ('rejected', 'question_too_long', []))
+                         ('failure', 'index_incomplete_or_incompatible', []))
+
+    def test_embedding_quota_surfaces_retry_delay(self):
+        response = httpx.Response(429, headers={'Retry-After': '20'})
+        self.embed.side_effect = ClientError(429, {'error': {'code': 429}}, response)
+        result = retrieval.retrieve_evidence(QUERY, account_id='A1')
+        self.assertEqual((result['outcome'], result['reason'], result['passages']),
+                         ('failure', 'embedding_rate_limited', []))
+        self.assertEqual(result['retry_after'], 20)
         self.embed.assert_called_once()
 
     def test_invalid_vectors_fail_before_ranking(self):
-        for vectors in ([], [MATCH, MATCH], [[1.0]], [[0.0] * 384], [[float('nan')] + MATCH[1:]]):
+        for vectors in ([], [MATCH, MATCH], [[1.0]], [[0.0] * 1536], [[float('nan')] + MATCH[1:]]):
             with self.subTest(vector_count=len(vectors), first=repr(vectors)[:24]):
-                self.embed.return_value = EmbedResponse(embeddings=vectors)
+                self.embed.return_value = EmbedContentResponse(embeddings=[ContentEmbedding(values=v) for v in vectors])
                 result = retrieval.retrieve_evidence(QUERY, account_id='A1')
                 self.assertEqual((result['outcome'], result['reason'], result['passages']),
                                  ('failure', 'invalid_query_embedding', []))
 
-    def test_model_digest_change_fails_without_ranking(self):
-        self.digest.side_effect = ['test-digest', 'changed']
-        result = retrieval.retrieve_evidence(QUERY, account_id='A1')
-        self.assertEqual((result['outcome'], result['reason'], result['passages']),
-                         ('failure', 'embedding_model_changed', []))
-
     def test_service_failures_are_distinct_from_empty_evidence(self):
-        self.embed.side_effect = ConnectionError('Ollama disconnected')
+        self.embed.side_effect = ConnectionError('Provider disconnected')
         result = retrieval.retrieve_evidence(QUERY, account_id='A1')
         self.assertEqual((result['outcome'], result['reason'], result['passages']),
-                         ('failure', 'embedding_failed', []))
+                         ('failure', 'embedding_transport_failed', []))
         with patch.object(retrieval, 'connect', side_effect=RuntimeError('Database unavailable')):
             result = retrieval.retrieve_evidence(QUERY, account_id='A1')
         self.assertEqual((result['outcome'], result['reason'], result['passages']), ('failure', 'database_failed', []))

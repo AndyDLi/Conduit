@@ -1,7 +1,7 @@
 # Inference Workflow
 
 Conduit has separate LangGraph entry points for selected-document summaries, standalone SQL, and
-cited RAG. LangChain calls the local model, and LangSmith exposes the graph, node, and model spans for inspection.
+cited RAG. LangChain calls the hosted generation models, and LangSmith exposes the graph, node, and model spans for inspection.
 
 ## LangGraph Workflows
 
@@ -16,7 +16,7 @@ flowchart LR
 ```
 
 1. **Load Evidence.** Resolve the document within its account and reference date. Missing selection or conflicting account/document IDs need clarification. Build the bounded prompt here. Missing evidence or excessive input ends the graph before inference.
-2. **Generate.** Make one LangChain call with the prepared prompt and structured JSON response schema.
+2. **Generate.** Send the prepared prompt and structured JSON schema through the shared generation path.
 3. **Validate.** Parse the JSON, check required fields/types/dates and reject citations outside the selected passages. Return facts, concerns, actions and cited source text.
 
 Final outcomes are answer, clarification, insufficient_evidence, rejected or failure. The graph has no retry loop, message history or checkpoint store.
@@ -29,13 +29,11 @@ for clarification. Conduit validates the query before connecting as the restrict
 reader. An empty result still counts as an answer and keeps its column metadata.
 [SQL workflow](../backend/src/conduit/sql_workflow.py)
 
-An undefined column or grouping error allows one repair. The model gets the original context, failed
-SQL, and a fixed hint. The revised query goes through the same checks. If the model states both
-contract and account value as possible bases for a threshold, Conduit can turn that clarification
+An undefined column or grouping error allows one repair if a generation attempt remains. The model gets the original context, failed SQL, and a fixed hint. The revised query goes through the same checks. If the model states both contract and account value as possible bases for a threshold, Conduit can turn that clarification
 into a direct question. The run record keeps the raw reply.
 
-The initial prompt can use up to 4,608 bytes and the repair prompt up to 4,096 bytes. Each model call
-uses a 4,096-token context, a 512-token output limit, and a 240-second read timeout.
+SQL and repair use the shared 16 KiB UTF-8 prompt limit. SQL allows up to 1,024 output tokens
+per attempt. Hydrogen has a 120-second request timeout.
 
 ### Standalone Cited RAG
 
@@ -45,12 +43,11 @@ account. The graph uses the same scope checks as standalone retrieval.
 
 1. **Retrieve.** Rank up to 12 eligible passages. Clarification, missing evidence, invalid input, or
    retrieval failure ends the request before generation. Build a prompt from the full set of ranked
-   passages, their citation IDs, and their dates. A prompt over 3,072 UTF-8 bytes returns
+   passages, their citation IDs, and their dates. A prompt over 16 KiB returns
    `prompt_too_long`.
-2. **Generate.** Use one LangChain call to the local Ollama model. Ask for short cited claims and any
-   gaps in the evidence. The prompt marks passage text as untrusted and asks the model to
-   distinguish dated changes from unresolved conflicts. The call uses a 4,096-token context,
-   a 768-token output ceiling, and a 240-second read timeout.
+2. **Generate.** Use the shared LangChain generation path with a 1,536-token output limit.
+   Ask for short cited claims and evidence gaps. The prompt marks passage text as untrusted
+   and asks the model to distinguish dated changes from unresolved conflicts.
 3. **Validate.** Parse the structured response and check each citation against the supplied
    passages. An empty claim list returns `insufficient_evidence`. A valid answer includes the
    claims, any missing evidence, and the original cited excerpts with titles and source dates.
@@ -59,7 +56,7 @@ account. The graph uses the same scope checks as standalone retrieval.
 
 ## Local HTTP Service
 
-- `GET /health` checks that the API is running without contacting PostgreSQL or Ollama.
+- `GET /health` checks that the API is running without contacting PostgreSQL or Gemini.
 - `POST /sql` returns the executed query, typed rows, ordered columns, filters, and a short explanation
   of what the rows mean and whether the result was truncated.
 - `POST /summary` returns facts, concerns, actions, and cited passages. If `document_id` is missing,
@@ -73,9 +70,9 @@ can be up to 64 characters. Dates use `YYYY-MM-DD` and default to the 2026-10-20
 America/New_York.
 
 The `outcome` field distinguishes answers, clarifications, and insufficient evidence (200) from
-rejections (422) and failures (500). The API runs one workflow at a time and returns 503 with
-`inference_busy` when another is running. Use `request_id` to find the record under `data/runs/`.
-If the save fails, `record_error` reports it alongside the outcome.
+rejections (422) and failures (500). Provider limits return 429, with a generation or embedding
+reason and a readable message. A reliable retry delay appears in the `Retry-After` header.
+The API runs one workflow at a time and returns 503 with `inference_busy` when another is running. Use `request_id` to find the record under `data/runs/`. If the save fails, `record_error` reports it alongside the outcome.
 
 ### Account and Source Lookups
 
@@ -99,24 +96,31 @@ format and default as the workflows.
 Lookups read PostgreSQL directly and stay available while inference is busy. Invalid lookup
 inputs return 422 with `invalid_request`. Database failures return 500 with `database_failed`.
 
-## LangChain Call
+## Hosted Generation
 
-[model.py](../backend/src/conduit/model.py) creates `ChatOllama` for the local `qwen3.5:4b-q4_K_M` model with thinking disabled. `call_model()` invokes it once and returns an `AIMessage` containing text, usage and runtime metadata. It rejects blank or incomplete responses and unexpected tool calls.
+SQL, summary, and RAG use Gemini 4 Hydrogen through LangChain's ChatGoogleGenerativeAI
+with low thinking. Each generation attempt sends one HTTP request. SQL can make a second
+Hydrogen call to repair an eligible database error. Pydantic and the workflow validate
+complete answers, including citations and SQL, before returning them.
 
-[summary.py](../backend/src/conduit/summary.py) owns the prompt and Pydantic response types. The prompt combines the question, selection/date and complete passages with citation guidance and three invented examples. Passage instructions are untrusted evidence. `create_summary_model()` passes the Pydantic JSON schema through Ollama's `format` setting.
+A generation quota error ends the request and returns HTTP 429 with
+`generation_rate_limited` or `generation_daily_quota_exhausted`. When Gemini supplies
+reliable retry timing, the response includes `Retry-After`.
 
-Every summary item requires citations. Actions require owner, due date and completion fields, using null for unstated details. Completion accepts only true, false or null. Valid JSON and existing citation IDs do not establish factual support or coverage.
-
-The summary uses a 4,096-token context, a 768-token output ceiling and a 240-second HTTP read timeout. It rejects sources over 4,000 characters or complete prompts over 4,608 UTF-8 bytes without trimming.
+Set `GEMINI_API_KEY` in the private server environment. Use the free plan
+with billing disabled and send only synthetic project data. The shared 16 KiB UTF-8 prompt
+limit applies to SQL, summary, and RAG. Summary still rejects source documents over 4,000
+characters. Summary and RAG allow up to 1,536 output tokens per attempt.
 
 ## Index the Existing Passages
 
-The indexer checks that the loaded passages match the versioned corpus. It uses LangChain's
-`OllamaEmbeddings` with the local `all-minilm:l6-v2` model to create one 384-dimensional vector
-per original passage. PostgreSQL saves the full set in one transaction.
+The current Conduit database serves the verified Gemini index. The following procedure applies
+when building an index for another database.
 
-A rerun with a matching index returns `unchanged` without calling the embedding model. The
-indexer rejects partial or incompatible indexes. A failed batch leaves the database untouched.
+The indexer compares the loaded source rows with the versioned corpus. It calls the Gemini
+Developer API with Gemini Embedding 2 to create one 1,536-dimensional vector per passage.
+A passage input includes its title and text. PostgreSQL saves each validated vector by passage
+key in a private staging table. After all 2,400 keys are staged, publish the complete index.
 
 ## Retrieve Scoped Passages
 
@@ -124,25 +128,27 @@ indexer rejects partial or incompatible indexes. A failed batch leaves the datab
 document ID, and a reference date. A document can identify its owner. Missing or conflicting account
 selections need clarification. An unavailable document or empty scope ends before embedding.
 
-For a valid scope, the Ollama client embeds the full question with the same model used for the
+For a valid scope, the Google GenAI SDK embeds the full question once with the same model used for the
 index. PostgreSQL filters by account, optional document, and source date before sorting by cosine
 distance. It returns up to 12 original passages with their citation IDs and dates. Missing or
-incompatible vectors cause a retrieval failure. Distance orders candidates. The cited RAG branch
+incompatible vectors cause a retrieval failure. An embedding quota error ends the request before generation. The cited RAG branch
 uses the model to assess which passages support an answer.
 
 ## LangSmith Tracing
 
 LangGraph creates graph/node spans, and LangChain creates the model span automatically. The graph root uses the local `request_id`. Each model span uses its `attempt_id` beneath the node that calls the model.
 
-To debug a request, find its root, inspect the selected evidence and exact model prompt, then follow the model response into validation and the final outcome. A successful model span can still produce an invalid summary. Compare `usage_metadata` with Ollama's response counts and count tokens once, without adding parent-span totals. Missing usage means unknown, never zero.
+To debug a request, find its root, inspect the selected evidence and exact model prompt, then follow the model response into validation and the final outcome. A successful model span can still produce an invalid summary. Use provider-reported token usage and count each model attempt once. Missing usage means unknown, never zero.
 
-Tracing requires explicit `LANGSMITH_TRACING=true`, a private key and the configured destination shown in [the environment example](../backend/.env.example). Missing credentials or unavailable/quota-limited delivery allow local execution without repeating inference.
+Tracing requires `LANGSMITH_TRACING=true` and a private `LANGSMITH_API_KEY`. The SDK supplies the
+standard endpoint. To trace to a LangSmith agent, set both `LANGSMITH_AGENT_ID` and
+`LANGSMITH_AGENT_ENVIRONMENT` to the actual destination.
 
 ## Local Run Records
 
 [RunRecord](../backend/src/conduit/run_record.py) saves one JSON file per request under ignored `data/runs/`, so debugging works without LangSmith. Each record keeps accepted inputs, final results, attempt IDs, exact prompts/settings, returned usage and safe error types, excluding credentials.
 
-`request_seconds` measures validation through the final result, excluding rendering, saving and final trace flushing. `model_seconds` brackets the invocation. Ollama durations remain separate nanosecond values.
+`request_seconds` measures validation through the final result, excluding rendering, saving and final trace flushing. `model_seconds` brackets the invocation.
 
 Early outcomes have zero attempts. Operational record success can include a correct clarification, so inspect `result.outcome` for the domain result. A save failure preserves the computed answer and returns an explicit record error.
 
@@ -150,4 +156,4 @@ The run record shows each SQL executor outcome, with the elapsed time, safe fail
 PostgreSQL error code when available. If a repair succeeds, the record still shows the first error.
 
 The RAG run record adds retrieval elapsed time, candidate count, and outcome. Retrieval timing
-includes the query embedding. The generation attempt reports tokens for the answer call.
+includes query embedding, which has its own attempt count, time and usage when available. Generation usage is recorded per attempt.

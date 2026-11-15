@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 
 import psycopg
+from psycopg import sql
 from psycopg.pq import TransactionStatus
 
 from .connection import connect
@@ -12,6 +13,11 @@ from .connection import connect
 SCHEMA_FILE = Path(__file__).resolve().parents[3] / 'sql' / 'schema.sql'
 EMBEDDINGS_FILE = SCHEMA_FILE.with_name('passage_embeddings.sql')
 TABLES = {'accounts', 'contracts', 'support_tickets', 'documents', 'document_passages'}
+
+
+def create_embedding_table(connection, schema: str, table: str) -> None:
+    definition = sql.SQL(EMBEDDINGS_FILE.read_text(encoding='utf-8'))
+    connection.execute(definition.format(table=sql.Identifier(schema, table)), prepare=False)
 
 
 def bootstrap(connection):
@@ -47,7 +53,7 @@ def bootstrap(connection):
         if vector is None:
             raise RuntimeError('The project database requires the vector extension.')
         if 'passage_embeddings' not in existing:
-            connection.execute(EMBEDDINGS_FILE.read_text(encoding='utf-8'), prepare=False)
+            create_embedding_table(connection, 'public', 'passage_embeddings')
         server = connection.info.parameter_status('server_version')
     return {'postgresql': server, 'pgvector': vector[0]}
 

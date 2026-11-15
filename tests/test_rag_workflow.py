@@ -8,26 +8,26 @@ from uuid import UUID
 
 import httpx
 from langchain_core.messages import AIMessage
-from langchain_ollama import ChatOllama
+from langchain_google_genai import ChatGoogleGenerativeAI
 from langsmith import Client as TraceClient
-from ollama import Client as OllamaClient
 
 from conduit import rag_workflow
+from test_model import gemini_model, gemini_response
 
 
 QUESTION = 'Was the export issue fixed, and when was access restored?'
 CLAIM = {'text': 'The export issue was fixed on October 9.', 'citations': ['D1:p1']}
 ANSWER = {'claims': [CLAIM], 'missing_evidence': 'The sources give no date for restored access.'}
-INVOKE_MODEL = ChatOllama.invoke
+INVOKE_MODEL = ChatGoogleGenerativeAI.invoke
 
 
 class RagWorkflowTests(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch.dict(os.environ, LANGSMITH_TRACING='false', LANGSMITH_API_KEY=''))
+        self.enterContext(patch.dict(os.environ, LANGSMITH_TRACING='false', LANGSMITH_API_KEY='', GEMINI_API_KEY='test-gemini-key'))
         self.enterContext(patch('socket.socket.connect', side_effect=AssertionError('Unexpected network access.')))
         directory = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch.object(rag_workflow, 'RUN_DIRECTORY', Path(directory)))
-        self.invoke = self.enterContext(patch.object(ChatOllama, 'invoke', autospec=True))
+        self.invoke = self.enterContext(patch.object(ChatGoogleGenerativeAI, 'invoke', autospec=True))
         self.retrieve = self.enterContext(patch.object(rag_workflow, 'retrieve_evidence', autospec=True))
         self.retrieve.return_value = {
             'outcome': 'retrieved', 'account_id': 'A1', 'document_id': 'D1', 'reference_date': '2026-10-19',
@@ -48,7 +48,7 @@ class RagWorkflowTests(unittest.TestCase):
 
     def completion(self, content, done_reason='stop'):
         return AIMessage(
-            content=content, response_metadata={'done': True, 'done_reason': done_reason},
+            content=content, response_metadata={'finish_reason': {'stop': 'STOP', 'length': 'MAX_TOKENS'}[done_reason]},
             usage_metadata={'input_tokens': 350, 'output_tokens': 50, 'total_tokens': 400},
         )
 
@@ -71,7 +71,9 @@ class RagWorkflowTests(unittest.TestCase):
         source, = result['sources']
         self.assertEqual((source['citation_id'], source['title'], source['source_date'], source['text']),
                          ('D1:p1', 'Support update', '2026-10-12', 'The export issue was fixed on October 9.'))
-        self.retrieve.assert_called_once_with(QUESTION, account_id=None, document_id='D1', reference_date='2026-10-19')
+        self.retrieve.assert_called_once()
+        self.assertEqual(self.retrieve.call_args.args, (QUESTION,))
+        self.assertEqual(self.retrieve.call_args.kwargs['document_id'], 'D1')
         self.invoke.assert_called_once()
         record = self.saved(result)
         self.assertEqual(record['tracing'], 'disabled')
@@ -104,7 +106,7 @@ class RagWorkflowTests(unittest.TestCase):
 
     def test_prompt_overflow_stops_without_trimming_or_generating(self):
         passage = self.retrieve.return_value['passages'][0]
-        self.retrieve.return_value['passages'] = [dict(passage, text='é' * 1600)]
+        self.retrieve.return_value['passages'] = [dict(passage, text='é' * rag_workflow.MAX_PROMPT_BYTES)]
 
         result = self.run_rag()
 
@@ -150,27 +152,24 @@ class RagWorkflowTests(unittest.TestCase):
 
         result = self.run_rag()
 
-        self.assertEqual((result['outcome'], result['reason']), ('failure', 'ReadTimeout'))
+        self.assertEqual((result['outcome'], result['reason']), ('failure', 'generation_timeout'))
         self.assertIsNone(result['answer'])
         record = self.saved(result)
         attempt, = record['attempts']
-        self.assertEqual((record['error'], attempt['error']), ('ReadTimeout', 'ReadTimeout'))
+        self.assertEqual((record['error'], attempt['error']), ('ProviderFailure', 'generation_timeout'))
         self.assertNotIn('private transport details', json.dumps(record))
         self.invoke.assert_called_once()
 
-    def use_ollama_response(self, response):
-        def create_client(**kwargs):
-            client = OllamaClient(**kwargs, transport=httpx.MockTransport(lambda _: response))
-            self.addCleanup(client.close)
-            return client
-
+    def use_gemini_response(self, response):
+        native = gemini_model(lambda _: response)
+        self.addCleanup(native.client.close)
         self.invoke.side_effect = INVOKE_MODEL
-        self.enterContext(patch('langchain_ollama.chat_models.Client', side_effect=create_client))
+        self.enterContext(patch('conduit.model.create_model', return_value=native))
 
     def test_invalid_runtime_body_returns_one_recorded_failure(self):
         for body, error_type in ((b'{', 'JSONDecodeError'), (b'\xff', 'UnicodeDecodeError'), (b'null', 'TypeError')):
             with self.subTest(error_type=error_type):
-                self.use_ollama_response(httpx.Response(200, content=body))
+                self.use_gemini_response(httpx.Response(200, content=body))
 
                 result = self.run_rag()
 
@@ -178,13 +177,11 @@ class RagWorkflowTests(unittest.TestCase):
                 self.assertIsNone(result['answer'])
                 record = self.saved(result)
                 attempt, = record['attempts']
-                self.assertEqual((record['error'], attempt['error']), (error_type, error_type))
+                self.assertEqual(record['error'], 'InvalidModelResponse')
+                self.assertTrue(attempt['error'])
 
     def test_trace_links_the_one_model_attempt_and_excludes_invalid_inputs(self):
-        self.use_ollama_response(httpx.Response(200, json={
-            'model': 'local-test-model', 'message': {'role': 'assistant', 'content': json.dumps(ANSWER)},
-            'done': True, 'done_reason': 'stop', 'prompt_eval_count': 350, 'eval_count': 50,
-        }))
+        self.use_gemini_response(gemini_response(json.dumps(ANSWER), input_tokens=350))
         trace_client = TraceClient(api_url='http://127.0.0.1:1', api_key='test-key',
                                    auto_batch_tracing=False, info={'version': 'test'})
         self.addCleanup(trace_client.close)

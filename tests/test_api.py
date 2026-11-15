@@ -2,6 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from decimal import Decimal
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -107,6 +108,22 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(response.json(), result)
         run.assert_called_once_with(question=question, account_id=None, document_id='D1', reference_date='2026-10-15')
 
+
+    def test_provider_limits_return_http_429_and_retry_after(self):
+        for path, reason in (
+            ('sql', 'generation_rate_limited'),
+            ('summary', 'generation_daily_quota_exhausted'),
+            ('rag', 'embedding_rate_limited'),
+        ):
+            with self.subTest(path=path), patch.object(
+                api, 'run_' + path,
+                return_value=dict(outcome='failure', workflow=path, reason=reason, retry_after=20),
+            ):
+                response = self.client.post('/' + path, json={'question': 'What happened?'})
+                self.assertEqual(response.status_code, 429)
+                self.assertEqual(response.headers['Retry-After'], '20')
+                self.assertEqual(response.json()['reason'], reason)
+
     def test_sql_http_matches_the_graph_record_and_preserves_exact_types(self):
         sql = (
             'SELECT annual_value_usd, end_date, renewal_date FROM public.contracts '
@@ -114,7 +131,7 @@ class ApiTests(unittest.TestCase):
         )
         completion = AIMessage(
             content=json.dumps({'sql': sql, 'row_meaning': 'One row per qualifying contract.'}),
-            response_metadata={'done': True, 'done_reason': 'stop'},
+            response_metadata={'finish_reason': 'STOP'},
         )
         columns = [{'name': name, 'type_oid': oid} for name, oid in (
             ('annual_value_usd', 1700), ('end_date', 1082), ('renewal_date', 1082),
@@ -126,7 +143,8 @@ class ApiTests(unittest.TestCase):
             patch('conduit.sql_workflow.RUN_DIRECTORY', Path(directory)),
             patch('conduit.sql_workflow.get_tracing_mode', return_value='disabled'),
             patch('conduit.model.get_tracing_mode', return_value='disabled'),
-            patch('conduit.model.ChatOllama.invoke', return_value=completion) as generate,
+            patch.dict(os.environ, GEMINI_API_KEY='test-gemini-key'),
+            patch('conduit.model.ChatGoogleGenerativeAI.invoke', return_value=completion) as generate,
             patch('conduit.sql_execution.connect_reader'),
             patch('conduit.sql_execution._read_query', return_value=read) as execute,
         ):

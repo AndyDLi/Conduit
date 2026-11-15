@@ -28,8 +28,8 @@ records automatically. [schema.sql](../backend/sql/schema.sql) defines the sourc
 [`passage_embeddings`](../backend/sql/passage_embeddings.sql) stores one derived pgvector value
 per source passage. Its key `(document_id, passage_number)` references `document_passages`. Join
 that row to `documents` for account and source date. The same key produces citations such as
-`D000001-S:p1`. Each vector has 384 dimensions and stores its Ollama model tag, model digest, and
-corpus version. The generated SQL reader can access only accounts, contracts, and support tickets.
+`D000001-S:p1`. The Gemini Embedding 2 index stores 1536-dimensional vectors with the model tag,
+input format, corpus version, and source snapshot identity. The generated SQL reader can access only accounts, contracts, and support tickets.
 
 ## Definitions
 

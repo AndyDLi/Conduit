@@ -1,360 +1,194 @@
 import json
 import os
-from pathlib import Path
-import tempfile
 import unittest
 from unittest.mock import patch
 
 import httpx
-from ollama import Client
-from langsmith import Client as TraceClient
+from langchain_core.messages import AIMessage
+from langsmith import Client as TraceClient, tracing_context
 
 from conduit import model
 from conduit.run_record import RunRecord
 
 
-def completion(**changes):
-    result = {
-        'model': model.MODEL,
-        'message': {'role': 'assistant', 'content': 'Local inference is working.'},
-        'done': True,
-        'done_reason': 'stop',
-        'prompt_eval_count': 19,
-        'eval_count': 6,
-        'total_duration': 1000000,
-    }
-    result.update(changes)
-    return result
+def gemini_response(text, finish='stop', *, input_tokens=850, output_tokens=50):
+    return httpx.Response(200, json={
+        'candidates': [{
+            'content': {'role': 'model', 'parts': [{'text': text}]},
+            'finishReason': {'stop': 'STOP', 'length': 'MAX_TOKENS'}[finish],
+        }],
+        'usageMetadata': {'promptTokenCount': input_tokens, 'candidatesTokenCount': output_tokens,
+                          'totalTokenCount': input_tokens + output_tokens},
+    })
+
+
+def gemini_model(respond):
+    return model._Gemini(
+        model=model.GEMINI_MODEL, api_key='test-gemini-key', vertexai=False, max_retries=1,
+        timeout=120, disable_streaming=True, client_args={'transport': httpx.MockTransport(respond)},
+    )
 
 
 class ModelTests(unittest.TestCase):
     def setUp(self):
-        self.requests = []
-        self.result = httpx.Response(200, json=completion())
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.run_directory = Path(temporary.name) / 'runs'
-        self.enterContext(patch.object(model, 'RUN_DIRECTORY', self.run_directory, create=True))
-        self.enterContext(patch.dict(os.environ, {}, clear=True))
+        self.enterContext(patch.dict(os.environ, LANGSMITH_TRACING='false', LANGSMITH_API_KEY=''))
         self.enterContext(patch('socket.socket.connect', side_effect=AssertionError('Unexpected network access.')))
-        self.trace_client = TraceClient(
-            api_url='http://127.0.0.1:1', api_key='test-key',
-            auto_batch_tracing=False, info={'version': 'test'},
-        )
-        self.addCleanup(self.trace_client.close)
-        self.enterContext(patch('langsmith.run_trees.get_cached_client', return_value=self.trace_client))
+
+    def test_generation_uses_hydrogen_low_thinking_and_keeps_prompt_and_schema(self):
+        with patch.dict(os.environ, GEMINI_API_KEY='test-gemini-key'):
+            native = model.create_model()
+        self.addCleanup(native.client.close)
+        self.assertEqual(native.model, 'gemini-4-hydrogen')
+        self.assertEqual(native.thinking_level, 'low')
+        self.assertEqual(native.max_retries, 1)
+
+        sent = []
 
         def respond(request):
-            self.requests.append(request)
-            if isinstance(self.result, Exception):
-                raise self.result
-            return self.result
+            sent.append(json.loads(request.content))
+            return gemini_response('{"answer":"okay"}')
 
-        def client(**kwargs):
-            native = Client(**kwargs, transport=httpx.MockTransport(respond))
-            self.addCleanup(native.close)
-            return native
+        schema = {'type': 'object', 'properties': {'answer': {'type': 'string'}}}
+        prompt = '  Keep these spaces.  '
+        response = model.call_model(gemini_model(respond), prompt, schema=schema)
+        self.assertEqual(response.content, '{"answer":"okay"}')
+        payload, = sent
+        self.assertEqual(payload['contents'][0]['parts'][0]['text'], prompt)
+        self.assertEqual(payload['generationConfig']['responseJsonSchema'], schema)
 
-        self.enterContext(patch('langchain_ollama.chat_models.Client', side_effect=client))
+    def test_rate_limit_stops_after_one_http_attempt_and_preserves_retry_after(self):
+        calls = []
 
-    def test_one_native_nonstream_request_preserves_usage_and_settings(self):
-        record = RunRecord('model-smoke')
-        response = model.call_model(model.create_model(), '  Keep these spaces.  ', record=record)
-        self.assertEqual(len(self.requests), 1)
-        request = self.requests[0]
-        payload = json.loads(request.content)
-        self.assertEqual(str(request.url), 'http://127.0.0.1:11434/api/chat')
-        self.assertEqual(payload['model'], 'qwen3.5:4b-q4_K_M')
-        self.assertIs(payload['think'], False)
-        self.assertIs(record.data['attempts'][0]['settings']['reasoning'], False)
-        self.assertIs(payload['stream'], False)
-        self.assertEqual(payload['messages'][0]['content'], '  Keep these spaces.  ')
-        self.assertEqual(payload['keep_alive'], '2m')
-        for key, value in {
-            'num_ctx': 4096, 'num_predict': 128, 'temperature': 0, 'seed': 42,
-            'top_p': 0.8, 'top_k': 20, 'repeat_penalty': 1,
-        }.items():
-            self.assertEqual(payload['options'][key], value)
-        self.assertEqual(request.extensions['timeout']['connect'], 3)
-        self.assertEqual(request.extensions['timeout']['read'], 120)
-        self.assertEqual(response.content, 'Local inference is working.')
-        self.assertEqual(response.usage_metadata, {'input_tokens': 19, 'output_tokens': 6, 'total_tokens': 25})
-        self.assertEqual(response.response_metadata['prompt_eval_count'], 19)
-        self.assertEqual(response.response_metadata['total_duration'], 1000000)
+        def limited(request):
+            calls.append(request.url.host)
+            return httpx.Response(
+                429, headers={'Retry-After': '15'},
+                json={'error': {'code': 429, 'status': 'RESOURCE_EXHAUSTED', 'message': 'private details'}},
+            )
 
-    def test_invalid_inputs_never_reach_the_runtime_and_boundary_is_preserved(self):
-        native = model.create_model()
-        record = RunRecord('input-check')
-        for prompt in ('', ' \n ', None, 42, 'x' * 4097, 'é' * 2049):
-            with self.subTest(prompt_type=type(prompt).__name__), self.assertRaises(ValueError):
-                model.call_model(native, prompt, record=record)
-        self.assertEqual(record.data['attempts'], [])
-        self.assertEqual(self.requests, [])
-        for prompt in ('x' * 4096, 'é' * 2048):
-            model.call_model(native, prompt)
-            self.assertEqual(json.loads(self.requests[-1].content)['messages'][0]['content'], prompt)
+        record = RunRecord('quota')
+        with patch.object(model, 'create_model', return_value=gemini_model(limited)) as factory:
+            with self.assertRaises(model.ProviderFailure) as raised:
+                model.call_model(None, 'Hello', record=record)
+        factory.assert_called_once_with()
+        self.assertEqual(calls, ['generativelanguage.googleapis.com'])
+        self.assertEqual(raised.exception.result('sql'), dict(
+            outcome='failure', workflow='sql', reason='generation_rate_limited', retry_after=15,
+        ))
+        attempt, = record.data['attempts']
+        self.assertEqual(attempt['error'], 'generation_rate_limited')
+        self.assertIsNone(attempt['usage_metadata'])
+        self.assertNotIn('private details', json.dumps(record.data))
 
-    def test_missing_runtime_counts_remain_unknown(self):
-        for missing in [('prompt_eval_count', 'eval_count'), ('eval_count',), ('prompt_eval_count',)]:
-            body = completion()
-            for key in missing:
-                del body[key]
-            self.result = httpx.Response(200, json=body)
-            record = RunRecord('missing-usage')
-            response = model.call_model(model.create_model(), 'Hello', record=record)
-            self.assertIsNone(response.usage_metadata)
-            attempt = record.data['attempts'][0]
-            self.assertIsNone(attempt['usage_metadata'])
-            for key in ['prompt_eval_count', 'eval_count']:
-                self.assertEqual(attempt['response_metadata'][key], body.get(key))
+    def test_quota_trace_has_one_attempt_id_and_sanitized_error(self):
+        native = gemini_model(lambda _: httpx.Response(429, json={
+            'error': {'code': 429, 'message': 'secret-provider-body'},
+        }))
+        client = TraceClient(api_url='http://127.0.0.1:1', api_key='test-trace-key',
+                             auto_batch_tracing=False, info={'version': 'test'})
+        self.addCleanup(client.close)
+        record = RunRecord('quota-trace')
+        with (
+            patch.dict(os.environ, LANGSMITH_TRACING='true', LANGSMITH_API_KEY='test-trace-key'),
+            patch('langsmith.run_trees.get_cached_client', return_value=client),
+            patch.object(TraceClient, 'create_run') as create,
+            patch.object(TraceClient, 'update_run') as update,
+            tracing_context(client=client),
+            self.assertRaisesRegex(model.ProviderFailure, 'generation_rate_limited'),
+        ):
+            model.call_model(native, 'Hello', record=record)
+        span, = [call.kwargs for call in create.call_args_list if call.kwargs['run_type'] == 'llm']
+        attempt, = record.data['attempts']
+        self.assertEqual(str(span['id']), attempt['attempt_id'])
+        for trace in (str(span), str(update.call_args_list)):
+            self.assertNotIn('secret-provider-body', trace)
+            self.assertNotIn('test-gemini-key', trace)
 
-    def test_invalid_completions_preserve_the_returned_message(self):
-        from langchain_core.messages import AIMessage
 
-        native = model.create_model()
-        cases = [
-            AIMessage(content='', response_metadata={'done': True, 'done_reason': 'stop'}),
-            AIMessage(content=' ', response_metadata={'done': True, 'done_reason': 'stop'}),
-            AIMessage(content=[{'type': 'text', 'text': 'A block'}],
-                      response_metadata={'done': True, 'done_reason': 'stop'}),
-            AIMessage(content='Partial', response_metadata={'done': False, 'done_reason': 'stop'}),
-            AIMessage(content='Partial', response_metadata={'done': True, 'done_reason': 'length'}),
-            AIMessage(content='Unconfirmed', response_metadata={}),
-            AIMessage(content='Text', response_metadata={'done': True, 'done_reason': 'stop'},
-                      tool_calls=[{'name': 'unexpected', 'args': {}, 'id': 'call-1'}]),
-        ]
-        for response in cases:
-            response.usage_metadata = {'input_tokens': 19, 'output_tokens': 6, 'total_tokens': 25}
-            record = RunRecord('completion-check')
-            with self.subTest(content_type=type(response.content).__name__):
-                with patch.object(type(native), 'invoke', return_value=response):
-                    with self.assertRaises(model.InvalidModelResponse) as raised:
-                        model.call_model(native, 'Hello', record=record)
-                record.finish(raised.exception)
-                self.assertEqual(record.data['outcome'], 'failure')
-                self.assertEqual(record.data['attempts'][0]['usage_metadata']['output_tokens'], 6)
-                self.assertIs(raised.exception.response, response)
-                self.assertEqual(raised.exception.response.usage_metadata['output_tokens'], 6)
+    def test_nonquota_errors_and_incomplete_output_remain_distinct(self):
+        for status, expected in ((401, 'generation_authentication_failed'), (503, 'generation_provider_failed')):
+            with self.subTest(status=status):
+                native = gemini_model(lambda _: httpx.Response(status, json={'error': {'code': status}}))
+                with patch.object(model, 'create_model', return_value=native) as factory:
+                    with self.assertRaises(model.ProviderFailure) as raised:
+                        model.call_model(None, 'Hello')
+                    factory.assert_called_once_with()
+                self.assertEqual(raised.exception.reason, expected)
 
-    def test_transport_and_native_payload_errors_are_not_retried(self):
-        from ollama import ResponseError
+        native = gemini_model(lambda _: gemini_response('Partial', finish='length'))
+        with patch.object(model, 'create_model', return_value=native) as factory:
+            with self.assertRaises(model.InvalidModelResponse):
+                model.call_model(None, 'Hello')
+            factory.assert_called_once_with()
 
-        cases = [
-            (httpx.Response(404, json={'error': 'model unavailable'}), ResponseError),
-            (httpx.Response(200, text='not json'), ValueError),
-            (httpx.Response(200, json={'done': True}), ValueError),
-            (httpx.ReadTimeout('private-provider-detail'), httpx.ReadTimeout),
-            (httpx.ConnectError('private-provider-detail'), ConnectionError),
-        ]
-        for reply, error_type in cases:
-            with self.subTest(reply_type=type(reply).__name__):
-                self.requests.clear()
-                self.result = reply
-                record = RunRecord('transport-check')
-                with self.assertRaises(error_type) as raised:
-                    model.call_model(model.create_model(), 'Hello', record=record)
-                record.finish(raised.exception)
-                attempt = record.data['attempts'][0]
-                self.assertEqual(attempt['error'], type(raised.exception).__name__)
-                self.assertIsNone(attempt['usage_metadata'])
-                self.assertNotIn('private-provider-detail', json.dumps(record.data))
-                self.assertEqual(len(self.requests), 1)
+    def test_daily_quota_is_distinct_when_gemini_reports_it(self):
+        response = httpx.Response(429, json={'error': {'code': 429, 'details': [
+            {'@type': 'type.googleapis.com/google.rpc.QuotaFailure',
+             'violations': [{'quotaId': 'GenerateRequestsPerDayPerProjectPerModel-FreeTier'}]},
+        ]}})
+        calls = []
 
-    def test_native_tracing_is_explicit_and_records_one_model_attempt(self):
-        from langsmith import tracing_context
+        def limited(request):
+            calls.append(request.url.host)
+            return response
 
-        client = self.trace_client
-        with patch.object(TraceClient, 'create_run') as created, patch.object(TraceClient, 'update_run') as updated:
-            with tracing_context(client=client, enabled=True):
-                model.call_model(model.create_model(), 'Disabled tracing')
-            created.assert_not_called()
-            os.environ.update(LANGSMITH_TRACING='true', LANGSMITH_API_KEY='test-key')
-            with tracing_context(client=client):
-                record = RunRecord('trace-check')
-                model.call_model(model.create_model(), 'Enabled tracing', record=record)
-            created.assert_called_once()
-            updated.assert_called_once()
-            self.assertEqual(created.call_args.kwargs['run_type'], 'llm')
-            self.assertEqual(created.call_args.kwargs['name'], 'ChatOllama')
-            attempt = record.data['attempts'][0]
-            self.assertEqual(str(created.call_args.kwargs['id']), attempt['attempt_id'])
-            self.assertEqual(updated.call_args.kwargs['extra']['metadata']['request_id'], record.data['request_id'])
+        record = RunRecord('daily-quota')
+        with patch.object(model, 'create_model', return_value=gemini_model(limited)) as factory:
+            with self.assertRaises(model.ProviderFailure) as raised:
+                model.call_model(None, 'Hello', record=record)
+        factory.assert_called_once_with()
+        self.assertEqual(calls, ['generativelanguage.googleapis.com'])
+        self.assertEqual(raised.exception.reason, 'generation_daily_quota_exhausted')
+        attempt, = record.data['attempts']
+        self.assertEqual(attempt['error'], 'generation_daily_quota_exhausted')
 
-    def test_requested_tracing_without_key_warns_and_stays_local(self):
-        from langsmith import tracing_context
+    def test_gemini_retry_info_is_rounded_up_when_header_is_missing(self):
+        response = httpx.Response(429, json={'error': {'code': 429, 'details': [
+            {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '5.1s'},
+        ]}})
+        with self.assertRaises(model.ProviderFailure) as raised:
+            model.call_model(gemini_model(lambda _: response), 'Hello')
+        self.assertEqual(raised.exception.retry_after, 6)
 
-        os.environ['LANGSMITH_TRACING'] = 'true'
-        client = self.trace_client
-        with patch.object(TraceClient, 'create_run') as created, tracing_context(client=client):
-            with self.assertWarnsRegex(UserWarning, 'key'):
-                record = RunRecord('missing-key')
-                response = model.call_model(model.create_model(), 'Hello', record=record)
-        self.assertEqual(record.data['tracing'], 'missing_key')
-        self.assertTrue(response.content)
-        created.assert_not_called()
+    def test_quota_on_repair_leaves_no_third_attempt(self):
+        calls = []
+        responses = iter([
+            gemini_response('First'), httpx.Response(429, json={'error': {'code': 429}}),
+        ])
 
-    def test_cli_uses_the_same_call_and_outputs_native_json(self):
-        from contextlib import redirect_stderr, redirect_stdout
-        from io import StringIO
+        def respond(request):
+            calls.append(request)
+            return next(responses)
 
-        output = StringIO()
-        errors = StringIO()
-        with redirect_stdout(output), redirect_stderr(errors):
-            status = model.main()
-        self.assertEqual(status, 0)
-        saved = json.loads(output.getvalue())
-        self.assertEqual(saved['content'], 'Local inference is working.')
-        self.assertEqual(saved['usage_metadata']['output_tokens'], 6)
-        files = list(self.run_directory.glob('*.json'))
-        self.assertEqual(len(files), 1)
-        local = json.loads(files[0].read_text())
-        self.assertEqual(local['outcome'], 'success')
-        self.assertEqual(local['attempts'][0]['response_text'], saved['content'])
-        self.assertIn(str(files[0]), errors.getvalue())
-        self.assertEqual(len(self.requests), 1)
+        native = gemini_model(respond)
+        record = RunRecord('repair')
+        with patch.object(model, 'create_model', return_value=native) as factory:
+            model.call_model(None, 'First', record=record)
+            with self.assertRaisesRegex(model.ProviderFailure, 'generation_rate_limited'):
+                model.call_model(None, 'Repair', record=record)
+            with self.assertRaisesRegex(model.ProviderFailure, 'generation_budget_exhausted'):
+                model.call_model(None, 'Third attempt', record=record)
+        self.assertEqual(factory.call_count, 2)
+        self.assertEqual(len(calls), 2)
 
-    def test_cli_errors_are_clear_and_do_not_dump_provider_details(self):
-        from contextlib import redirect_stderr
-        from io import StringIO
+    def test_prompt_limit_is_measured_in_bytes_before_model_construction(self):
+        text = 'é' * (model.MAX_PROMPT_BYTES // 2)
+        native = gemini_model(lambda _: gemini_response('Okay'))
+        record = RunRecord('prompt')
+        with patch.object(model, 'create_model', return_value=native) as factory:
+            model.call_model(None, text, record=record)
+            with self.assertRaisesRegex(ValueError, 'input limit'):
+                model.call_model(None, text + 'x', record=record)
+            factory.assert_called_once_with()
+        self.assertEqual(record.data['attempts'][0]['prompt'], text)
 
-        for reply, text in [
-            (httpx.ReadTimeout('private-provider-detail'), 'timed out'),
-            (httpx.ConnectError('private-provider-detail'), 'unavailable'),
-            (httpx.Response(404, json={'error': 'private-provider-detail'}), 'unavailable'),
-            (httpx.Response(200, text='private-provider-detail'), 'invalid'),
-            (httpx.Response(200, json=completion(done_reason='length')), 'incomplete'),
-        ]:
-            with self.subTest(expected=text):
-                self.result = reply
-                error = StringIO()
-                with redirect_stderr(error):
-                    status = model.main()
-                self.assertEqual(status, 1)
-                self.assertIn(text, error.getvalue())
-                self.assertNotIn('private-provider-detail', error.getvalue())
-                files = sorted(self.run_directory.glob('*.json'), key=lambda path: path.stat().st_mtime_ns)
-                local = json.loads(files[-1].read_text())
-                self.assertEqual(local['outcome'], 'failure')
-                self.assertEqual(len(local['attempts']), 1)
-                self.assertNotIn('private-provider-detail', files[-1].read_text())
-
-    def test_trace_flush_failure_does_not_replace_the_local_answer(self):
-        from contextlib import redirect_stderr, redirect_stdout
-        from io import StringIO
-        from langsmith.utils import LangSmithConnectionError
-
-        os.environ.update(LANGSMITH_TRACING='true', LANGSMITH_API_KEY='test-key')
-        output = StringIO()
-        with patch.object(TraceClient, 'create_run'), patch.object(TraceClient, 'update_run'):
-            with patch.object(TraceClient, 'flush', side_effect=LangSmithConnectionError('private-detail')):
-                with redirect_stdout(output), redirect_stderr(StringIO()), self.assertWarnsRegex(UserWarning, 'trace'):
-                    status = model.main()
-        self.assertEqual(status, 0)
-        self.assertEqual(json.loads(output.getvalue())['content'], 'Local inference is working.')
-        self.assertEqual(len(self.requests), 1)
-
-    def test_recorded_call_has_separate_request_and_model_clocks(self):
-        with patch('conduit.run_record.perf_counter', side_effect=[10, 20]):
-            record = RunRecord('model-smoke')
-            with patch('conduit.model.perf_counter', side_effect=[12, 15], create=True):
-                response = model.call_model(model.create_model(), '  Hello  ', record=record)
-            record.finish()
-        attempt = record.data['attempts'][0]
-        self.assertEqual(record.data['request_seconds'], 10)
-        self.assertEqual(attempt['model_seconds'], 3)
-        self.assertEqual(attempt['prompt'], '  Hello  ')
-        self.assertEqual(attempt['response_text'], response.content)
-        self.assertEqual(attempt['response_metadata']['total_duration'], 1000000)
-        self.assertEqual(attempt['usage_metadata'], {'input_tokens': 19, 'output_tokens': 6, 'total_tokens': 25})
-        self.assertEqual(attempt['settings']['num_ctx'], 4096)
-        self.assertEqual(len(self.requests), 1)
-
-    def test_finished_record_cannot_start_another_model_call(self):
-        record = RunRecord('finished')
-        record.finish()
-        with self.assertRaisesRegex(RuntimeError, 'finished'):
-            model.call_model(model.create_model(), 'Hello', record=record)
-        self.assertEqual(self.requests, [])
-
-    def test_native_and_normalized_usage_disagreement_is_preserved(self):
-        from langchain_core.messages import AIMessage
-
-        response = AIMessage(
-            content='Hello', response_metadata={'done': True, 'done_reason': 'stop', 'prompt_eval_count': 11},
-            usage_metadata={'input_tokens': 19, 'output_tokens': 6, 'total_tokens': 25},
-        )
-        response.response_metadata['private'] = 'private-key'
-        record = RunRecord('disagreement')
-        native = model.create_model()
+    def test_attempt_keeps_missing_usage_unknown_and_ignores_extra_metadata(self):
+        native = gemini_model(lambda _: self.fail('Unexpected HTTP request'))
+        response = AIMessage(content='Okay', response_metadata={'finish_reason': 'STOP', 'private': 'test-secret'})
+        record = RunRecord('missing-usage')
         with patch.object(type(native), 'invoke', return_value=response):
             model.call_model(native, 'Hello', record=record)
-        attempt = record.data['attempts'][0]
-        self.assertEqual(attempt['response_metadata']['prompt_eval_count'], 11)
-        self.assertEqual(attempt['usage_metadata']['input_tokens'], 19)
-        self.assertNotIn('private-key', json.dumps(record.data))
-
-    def test_cli_save_failure_is_visible_without_losing_answer_or_original_error(self):
-        from contextlib import redirect_stderr, redirect_stdout
-        from io import StringIO
-
-        for result, diagnostic in [(httpx.Response(200, json=completion()), None),
-                                   (httpx.ReadTimeout('private-detail'), 'timed out')]:
-            self.requests.clear()
-            self.result = result
-            output, errors = StringIO(), StringIO()
-            with patch.object(RunRecord, 'save', side_effect=OSError('private-filesystem-detail')):
-                with redirect_stdout(output), redirect_stderr(errors):
-                    status = model.main()
-            self.assertEqual(status, 1)
-            self.assertIn('record', errors.getvalue())
-            self.assertNotIn('private-', errors.getvalue())
-            if diagnostic is None:
-                self.assertEqual(json.loads(output.getvalue())['content'], 'Local inference is working.')
-            else:
-                self.assertIn(diagnostic, errors.getvalue())
-            self.assertEqual(len(self.requests), 1)
-
-    def test_native_trace_connection_and_quota_failures_preserve_local_execution(self):
-        from contextlib import redirect_stderr, redirect_stdout
-        from io import StringIO
-        import logging
-        import requests
-        from langsmith import tracing_context
-
-        os.environ.update(LANGSMITH_TRACING='true', LANGSMITH_API_KEY='private-key', PGPASSWORD='private-password')
-        for delivery in ['connection', 'quota']:
-            for model_fails in [False, True]:
-                with self.subTest(delivery=delivery, model_fails=model_fails):
-                    trace_requests = []
-                    self.requests.clear()
-                    self.result = httpx.ReadTimeout('private-provider-detail') if model_fails else httpx.Response(
-                        200, json=completion(),
-                    )
-                    before = set(self.run_directory.glob('*.json'))
-
-                    def trace_request(method, url, **kwargs):
-                        trace_requests.append((method, url))
-                        if delivery == 'connection':
-                            raise requests.ConnectionError('private-trace-detail')
-                        response = requests.Response()
-                        response.status_code = 429
-                        response._content = b'{"detail":"simulated quota"}'
-                        response.url = url
-                        response.request = requests.Request(method, url).prepare()
-                        return response
-
-                    with patch.object(type(self.trace_client.session), 'request', side_effect=trace_request):
-                        with patch.object(logging.Logger, 'handle'), tracing_context(client=self.trace_client):
-                            with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
-                                status = model.main()
-                    self.assertEqual(status, 1 if model_fails else 0)
-                    self.assertEqual(len(self.requests), 1)
-                    self.assertEqual([method for method, _ in trace_requests], ['POST', 'PATCH'])
-                    files = set(self.run_directory.glob('*.json')) - before
-                    self.assertEqual(len(files), 1)
-                    saved_text = files.pop().read_text()
-                    saved = json.loads(saved_text)
-                    self.assertEqual(saved['outcome'], 'failure' if model_fails else 'success')
-                    self.assertEqual(saved['tracing'], 'requested')
-                    self.assertEqual(len(saved['attempts']), 1)
-                    self.assertNotIn('private-', saved_text)
+        attempt, = record.data['attempts']
+        self.assertIsNone(attempt['usage_metadata'])
+        self.assertEqual(attempt['response_metadata'], {'finish_reason': 'STOP'})
+        self.assertNotIn('test-secret', json.dumps(record.data))

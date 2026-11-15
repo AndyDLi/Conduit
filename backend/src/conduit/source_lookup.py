@@ -7,15 +7,13 @@ from datetime import date
 from psycopg import Cursor
 from psycopg.rows import dict_row
 
-from .db.connection import connect
+from .db.connection import configure_source_read, connect
 
 
 @contextmanager
 def _read() -> Iterator[Cursor[dict]]:
     with connect() as connection:
-        connection.execute('SET TRANSACTION READ ONLY')
-        connection.execute("SET LOCAL statement_timeout = '2s'")
-        connection.execute("SET LOCAL lock_timeout = '2s'")
+        configure_source_read(connection)
         
         # yield a cursor that returns rows as dictionaries
         with connection.cursor(row_factory=dict_row) as cursor:

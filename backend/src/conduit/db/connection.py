@@ -3,6 +3,12 @@
 import psycopg
 
 
+def configure_source_read(connection: psycopg.Connection) -> None:
+    connection.execute('SET TRANSACTION READ ONLY')
+    connection.execute("SET LOCAL statement_timeout = '2s'")
+    connection.execute("SET LOCAL lock_timeout = '2s'")
+
+
 def connect():
     """Read standard PG environment settings without logging credentials."""
     try:
