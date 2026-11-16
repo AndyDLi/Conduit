@@ -74,6 +74,37 @@ rejections (422) and failures (500). Provider limits return 429, with a generati
 reason and a readable message. A reliable retry delay appears in the `Retry-After` header.
 The API runs one workflow at a time and returns 503 with `inference_busy` when another is running. Use `request_id` to find the record under `data/runs/`. If the save fails, `record_error` reports it alongside the outcome.
 
+### Streaming Chat
+
+`POST /chat` accepts a `question`, optional current selections, an optional `context` from the
+previous turn, and an optional `reset` flag. Current selections take priority. Pass the terminal
+result's `context` back on the next turn. Invalid requests return HTTP 422. A workflow already
+running returns HTTP 503 with `inference_busy`.
+
+An accepted request returns HTTP 200 with `application/x-ndjson`. Read one JSON object per line
+until a terminal event arrives:
+
+| `type` | Fields and use |
+| --- | --- |
+| `progress` | `stage` names a completed graph step, such as `resolve_context`, `retrieve_passages`, or `repair_sql`. |
+| `delta` | `text` is provisional summary or RAG output. Gemini produces structured JSON, so fragments may end mid-field. Render previews as plain text. |
+| `final` | `result` holds the validated answer, clarification, insufficient evidence, or rejection, with next-turn context. |
+| `error` | `result` holds the failure reason and any available context, execution details, or `retry_after` seconds. |
+
+Replace the preview and its citations with the terminal result. If the connection closes before
+`final` or `error`, clear the preview and mark the request interrupted. Display citation links
+from the final answer's `sources`. SQL streams stages and returns the executed query and typed
+rows with the final answer.
+
+When available, `result.execution` reports each generation attempt once with its ID, model
+duration, and provider usage. A SQL repair can add one attempt. Unknown usage is null.
+RAG reports query embedding metrics separately. The workflow duration is the local run record's
+measurement and excludes response delivery. Use `request_id` to find the local run record.
+
+Disconnect signals the graph to stop before its next step. A blocking read can take until its
+transport timeout to unwind. Conduit releases the shared inference slot when the worker has
+closed its resources.
+
 ### Account and Source Lookups
 
 - `GET /accounts` lists account IDs and names. An optional `q` of up to 64 characters matches

@@ -180,6 +180,7 @@ def run_summary(
     reference_date: str = REFERENCE_DATE.isoformat(),
     model: ChatModel | None = None,
     previous_question: str | None = None,
+    include_execution: bool = False,
 ) -> dict:
     record = RunRecord('summary')
     request_id = record.data['request_id']
@@ -229,7 +230,7 @@ def run_summary(
     finally:
         # finish the run record with the outcome and store the result
         record.finish(failure)
-        saved_result = record.save_result(RUN_DIRECTORY, result)
+        saved_result = record.save_result(RUN_DIRECTORY, result, include_execution=include_execution)
     return saved_result
 
 

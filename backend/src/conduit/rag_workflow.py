@@ -236,6 +236,7 @@ def run_rag(
     reference_date: str = REFERENCE_DATE.isoformat(),
     model: ChatModel | None = None,
     previous_question: str | None = None,
+    include_execution: bool = False,
 ) -> dict:
     record = RunRecord('rag')
     result = _terminal_result('rejected', 'invalid_input')
@@ -271,6 +272,6 @@ def run_rag(
     finally:
         # records and saves the outcome of the RAG workflow, including any failures and reasons for failure
         record.finish(failure, error_type=result.get('reason') if result['outcome'] == 'failure' else None)
-        saved_result = record.save_result(RUN_DIRECTORY, result)
+        saved_result = record.save_result(RUN_DIRECTORY, result, include_execution=include_execution)
 
     return saved_result

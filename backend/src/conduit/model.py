@@ -1,5 +1,8 @@
 """Invoke and validate hosted models through LangChain."""
 
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, closing, contextmanager
+from contextvars import ContextVar
 import os
 from pathlib import Path
 import re
@@ -9,11 +12,13 @@ from uuid import UUID
 import warnings
 
 from google.genai.errors import APIError as GoogleAPIError
-from httpx import HTTPError, TimeoutException
+from httpx import HTTPError, Response, TimeoutException
 from langchain_core.messages import AIMessage
 from langchain_core.tracers.langchain import get_client
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_google_genai.chat_models import ChatGoogleGenerativeAIError
+from langgraph.errors import GraphDrained
+from langgraph.runtime import RunControl
 from langsmith import tracing_context
 from langsmith.utils import LangSmithError
 
@@ -25,6 +30,7 @@ MAX_GENERATION_ATTEMPTS = 2
 RUN_DIRECTORY = Path(__file__).resolve().parents[3] / 'data' / 'runs'
 SMOKE_PROMPT = 'Reply with exactly one sentence: Hosted inference is working.'
 ChatModel = ChatGoogleGenerativeAI
+_chat_control: ContextVar[RunControl | None] = ContextVar('chat_control', default=None)
 
 
 class InvalidModelResponse(ValueError):
@@ -84,6 +90,20 @@ def provider_failure(error: Exception, stage: str) -> ProviderFailure:
     return ProviderFailure(f'{stage}_provider_failed')
 
 
+@contextmanager
+def chat_model_streaming(control: RunControl) -> Iterator[None]:
+    token = _chat_control.set(control)
+    try:
+        yield
+    finally:
+        _chat_control.reset(token)
+
+
+def _check_chat_drain(control: RunControl | None) -> None:
+    if control is not None and control.drain_reason is not None:
+        raise GraphDrained(control.drain_reason)
+
+
 class _Gemini(ChatGoogleGenerativeAI):
     """Normalize SDK failures before LangChain records the attempt."""
 
@@ -98,14 +118,31 @@ class _Gemini(ChatGoogleGenerativeAI):
             raise InvalidModelResponse()
         return result
 
+    def _stream(self, *args, **kwargs):
+        control = _chat_control.get()
+        try:
+            with closing(super()._stream(*args, **kwargs)) as chunks:
+                while True:
+                    _check_chat_drain(control)
+                    chunk = next(chunks, None)
+                    _check_chat_drain(control)
+                    if chunk is None:
+                        return
+                    yield chunk
+        except (GoogleAPIError, ChatGoogleGenerativeAIError, HTTPError, ConnectionError) as error:
+            raise provider_failure(error, 'generation') from None
+        except (ValueError, TypeError, IndexError):
+            raise InvalidModelResponse() from None
 
-def create_model() -> ChatModel:
+
+def create_model(*, response_hook: Callable[[Response], None] | None = None) -> ChatModel:
     key = os.environ.get('GEMINI_API_KEY', '').strip()
     if not key or key.startswith('replace_with_'):
         raise ProviderFailure('generation_authentication_failed')
     return _Gemini(
         model=GEMINI_MODEL, api_key=key, vertexai=False, timeout=120, max_retries=1,
-        thinking_level='low', cache=False, disable_streaming=True,
+        thinking_level='low', cache=False, disable_streaming=response_hook is None,
+        client_args={'event_hooks': {'response': [response_hook]}} if response_hook is not None else None,
     )
 
 
@@ -127,7 +164,7 @@ def flush_traces() -> None:
 def _invoke(
     model: ChatModel, prompt: str, schema: dict | None, max_tokens: int, record: RunRecord,
 ) -> AIMessage:
-    options = {'max_output_tokens': max_tokens}
+    options = {'max_output_tokens': max_tokens, 'automatic_continuation': False}
     if schema is not None:
         options.update(response_mime_type='application/json', response_json_schema=schema)
 
@@ -208,8 +245,20 @@ def call_model(
         warnings.warn('LangSmith tracing requested without an API key. Running without tracing.', stacklevel=2)
 
     # call the model with or without tracing context
-    with tracing_context(enabled=trace_mode == 'requested'):
-        return _invoke(create_model() if model is None else model, prompt, schema, max_tokens, record)
+    with tracing_context(enabled=trace_mode == 'requested'), ExitStack() as cleanup:
+        control = _chat_control.get()
+        _check_chat_drain(control)
+        if model is None:
+            if control is None:
+                model = create_model()
+            else:
+                # The SDK leaves the HTTP response open when streaming ends early.
+                def close_after_call(response: Response) -> None:
+                    cleanup.callback(response.close)
+
+                model = create_model(response_hook=close_after_call)
+                cleanup.callback(model.client.close)
+        return _invoke(model, prompt, schema, max_tokens, record)
 
 
 def main() -> int:

@@ -1,4 +1,6 @@
+import asyncio
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from datetime import date
 from decimal import Decimal
 import json
@@ -9,10 +11,15 @@ from threading import Event
 import unittest
 from unittest.mock import patch
 
+from anyio.streams.memory import MemoryObjectSendStream
+import httpx
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
 
-from conduit import api
+from langgraph.runtime import RunControl
+from langsmith import Client as TraceClient
+
+from conduit import api, chat_workflow, model, rag_workflow, sql_workflow, workflow
 
 
 QUESTION = {'question': 'Show the active contracts.'}
@@ -248,3 +255,344 @@ class ApiTests(unittest.TestCase):
                 self.assertEqual(response.json()['sql'], sql)
                 self.assertEqual(response.json()['rows'], [[1]])
                 self.assertEqual(response.json()['interpreted_filters'], [{'clause': 'WHERE', 'expression': None}])
+
+
+def gemini_sse(text, *, output_tokens, finish=False, continuation=False):
+    candidate = {'content': {'role': 'model', 'parts': [{'text': text}]}}
+    if finish:
+        candidate['finishReason'] = 'STOP'
+    if continuation:
+        candidate.update(finishReason='CONTINUATION', continuationToken='dG9rZW4=')
+    body = {
+        'candidates': [candidate] if text is not None else [],
+        'usageMetadata': {'promptTokenCount': 19, 'candidatesTokenCount': output_tokens,
+                          'totalTokenCount': 19 + output_tokens},
+    }
+    return f'data: {json.dumps(body)}\n\n'.encode()
+
+
+class ChatApiTests(unittest.TestCase):
+    def setUp(self):
+        self.client = self.enterContext(TestClient(api.app))
+        self.directory = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, LANGSMITH_TRACING='false', LANGSMITH_API_KEY='',
+                                     GEMINI_API_KEY='test-gemini-key'))
+        self.enterContext(patch('socket.socket.connect', side_effect=AssertionError('Unexpected network access.')))
+        for branch in (workflow, rag_workflow, sql_workflow):
+            self.enterContext(patch.object(branch, 'RUN_DIRECTORY', self.directory))
+        self.body = {'question': 'Summarize this document.', 'document_id': 'D1'}
+        self.answer = {'facts': [{'text': 'The export issue was fixed.', 'citations': ['D1:p1']}],
+                       'concerns': [], 'actions': []}
+        document = dict(document_id='D1', account_id='A1', source_date='2026-10-01', title='Support update')
+        self.source = dict(document, citation_id='D1:p1', passage_number=1, text='The export issue was fixed.')
+        self.enterContext(patch.object(chat_workflow, 'document_header', return_value=('A1', date(2026, 10, 1))))
+        self.enterContext(patch.object(workflow, 'load_document', return_value={
+            'document': document, 'account_id': 'A1', 'passages': [self.source],
+        }))
+
+    def use_gemini(self, *streams, stack=None):
+        requests = []
+        native = model._Gemini
+
+        def respond(request):
+            requests.append(request)
+            return httpx.Response(200, headers={'Content-Type': 'text/event-stream'}, stream=next(responses))
+
+        responses = iter(streams)
+        transport = httpx.MockTransport(respond)
+        def create(*, client_args=None, **kwargs):
+            return native(**kwargs, client_args=dict(client_args or {}, transport=transport))
+
+        enter = stack.enter_context if stack else self.enterContext
+        enter(patch.object(model, '_Gemini', side_effect=create))
+        return requests
+
+    def frames(self, answer):
+        text = json.dumps(answer)
+        split = len(text) // 2
+        return (gemini_sse(text[:split], output_tokens=2), gemini_sse(text[split:], output_tokens=6, finish=True))
+
+    def post_events(self, body):
+        response = self.client.post('/chat', json=body)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers['content-type'], 'application/x-ndjson')
+        return [json.loads(line) for line in response.iter_lines()]
+
+    async def stream_chat(self, send, *, body=None, asgi_spec='2.3'):
+        body = json.dumps(self.body if body is None else body).encode()
+        incoming = asyncio.Queue()
+        incoming.put_nowait({'type': 'http.request', 'body': body, 'more_body': False})
+        scope = {
+            'type': 'http', 'asgi': {'version': '3.0', 'spec_version': asgi_spec}, 'http_version': '1.1',
+            'method': 'POST', 'path': '/chat', 'query_string': b'', 'scheme': 'http',
+            'headers': [(b'content-type', b'application/json')], 'server': ('test', 80), 'client': ('test', 1),
+        }
+        await asyncio.wait_for(api.app(scope, incoming.get, lambda message: send(message, incoming)), timeout=10)
+
+    def test_summary_delta_arrives_during_generation_with_one_usage_record(self):
+        first, last = self.frames(self.answer)
+        allow_finish = Event()
+        events = []
+
+        class PausedStream(httpx.SyncByteStream):
+            def __iter__(self):
+                yield first
+                if not allow_finish.wait(5):
+                    raise AssertionError('The first delta did not reach the client.')
+                yield last
+                yield gemini_sse(None, output_tokens=7)
+
+        requests = self.use_gemini(PausedStream())
+
+        async def send(message, _):
+            if message['type'] == 'http.response.start':
+                self.assertEqual(message['status'], 200)
+            elif message['body']:
+                event = json.loads(message['body'])
+                events.append(event)
+                if event['type'] == 'delta':
+                    allow_finish.set()
+
+        client = TraceClient(api_url='http://127.0.0.1:1', api_key='test-key',
+                             auto_batch_tracing=False, info={'version': 'test'})
+        self.addCleanup(client.close)
+        with (
+            patch.dict(os.environ, LANGSMITH_TRACING='true', LANGSMITH_API_KEY='test-key'),
+            patch('langsmith.run_trees.get_cached_client', return_value=client),
+            patch.object(TraceClient, 'create_run') as create,
+            patch.object(TraceClient, 'update_run'),
+        ):
+            asyncio.run(self.stream_chat(send))
+
+        request, = requests
+        self.assertTrue(request.url.path.endswith(':streamGenerateContent'))
+        self.assertTrue(allow_finish.is_set())
+        self.assertEqual(events[0], {'type': 'progress', 'stage': 'resolve_context'})
+        self.assertEqual(''.join(e['text'] for e in events if e['type'] == 'delta'), json.dumps(self.answer))
+        terminal, = [event for event in events if event['type'] in ('final', 'error')]
+        self.assertEqual(events[-1], terminal)
+        self.assertEqual(terminal['type'], 'final')
+        result = terminal['result']
+        self.assertEqual(result['sources'], [self.source])
+        self.assertEqual(result['context']['previous_question'], self.body['question'])
+        attempt, = result['execution']['generation_attempts']
+        self.assertEqual(attempt['usage_metadata']['total_tokens'], 26)
+        self.assertEqual(attempt['usage_metadata']['input_tokens'], 19)
+        self.assertEqual(attempt['usage_metadata']['output_tokens'], 7)
+        saved = json.loads((self.directory / (result['request_id'] + '.json')).read_text())
+        trace, = [call.kwargs for call in create.call_args_list if call.kwargs['run_type'] == 'llm']
+        self.assertEqual(str(trace['id']), saved['attempts'][0]['attempt_id'])
+        self.assertEqual(attempt['attempt_id'], str(trace['id']))
+        self.assertNotIn('prompt', attempt)
+        self.assertNotIn('run_record_path', result)
+
+    def test_partial_summary_is_discarded_after_validation_failure_or_timeout(self):
+        class InterruptedStream(httpx.SyncByteStream):
+            def __iter__(self):
+                yield gemini_sse('{"facts":', output_tokens=2)
+                raise httpx.ReadTimeout('private provider detail')
+
+        invalid = dict(self.answer, facts=[dict(text='Bad citation', citations=['D2:p1'])])
+        self.use_gemini(httpx.ByteStream(b''.join(self.frames(invalid))), InterruptedStream())
+        for reason in ('invalid_summary', 'generation_timeout'):
+            with self.subTest(reason=reason):
+                events = self.post_events(self.body)
+                self.assertTrue(any(e['type'] == 'delta' for e in events))
+                terminal, = [e for e in events if e['type'] in ('final', 'error')]
+                self.assertEqual(events[-1], terminal)
+                self.assertEqual(terminal['type'], 'error')
+                result = terminal['result']
+                self.assertEqual((result['outcome'], result['reason']), ('failure', reason))
+                self.assertTrue({'summary', 'sources'}.isdisjoint(result))
+                self.assertNotIn('private provider detail', json.dumps(terminal))
+                attempt, = result['execution']['generation_attempts']
+                if reason == 'generation_timeout':
+                    self.assertIsNone(attempt['usage_metadata'])
+
+    def test_gemini_continuation_stops_after_one_http_request(self):
+        text = json.dumps(self.answer)
+        requests = self.use_gemini(
+            httpx.ByteStream(gemini_sse(text[:-1], output_tokens=2, continuation=True)),
+            httpx.ByteStream(gemini_sse(text[-1:], output_tokens=6, finish=True)),
+        )
+        terminal = self.post_events(self.body)[-1]
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(terminal['type'], 'error')
+        self.assertEqual(terminal['result']['reason'], 'invalid_summary')
+
+    def test_rag_stream_keeps_embedding_metrics_separate(self):
+        answer = {'claims': self.answer['facts'], 'missing_evidence': None}
+        requests = self.use_gemini(httpx.ByteStream(b''.join(self.frames(answer))))
+
+        def retrieve(_, *, metrics, **scope):
+            metrics.update(attempts=1, seconds=0.1)
+            return dict(scope, outcome='retrieved', passages=[dict(self.source, distance=0.1)])
+
+        with patch.object(rag_workflow, 'retrieve_evidence', side_effect=retrieve):
+            events = self.post_events(dict(self.body, question='What evidence documents the export issue?'))
+        terminal = events[-1]
+        self.assertEqual(terminal['type'], 'final')
+        result = terminal['result']
+        self.assertEqual(result['answer'], answer)
+        self.assertEqual(result['execution']['embedding']['attempts'], 1)
+        self.assertIsNone(result['execution']['embedding']['input_tokens'])
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(len(result['execution']['generation_attempts']), 1)
+
+    def test_sql_repair_only_emits_validated_rows_and_two_attempts(self):
+        original = {'sql': 'SELECT missing FROM accounts', 'row_meaning': 'One row per account.'}
+        revised = dict(original, sql='SELECT account_id, 15.00 AS amount, industry FROM accounts')
+        requests = self.use_gemini(
+            *(httpx.ByteStream(b''.join(self.frames(candidate))) for candidate in (original, revised)),
+        )
+        answer = dict(outcome='success', columns=[{'name': 'account_id'}, {'name': 'amount'}, {'name': 'industry'}],
+                      rows=[('A000001', Decimal('15.00'), None)], truncated=False)
+        with patch.object(sql_workflow, 'execute_sql', side_effect=[
+            dict(outcome='failure', reason='database_error', sqlstate='42703'), answer,
+        ]) as execute:
+            events = self.post_events({'question': 'List accounts.'})
+        self.assertEqual([call.args[0] for call in execute.call_args_list], [original['sql'], revised['sql']])
+        self.assertEqual(len(requests), 2)
+        self.assertEqual([e['stage'] for e in events if e['type'] == 'progress'],
+                         ['resolve_context', 'generate_sql', 'execute_sql', 'repair_sql', 'execute_repaired_sql'])
+        self.assertFalse(any(e['type'] == 'delta' for e in events))
+        self.assertEqual(events[-1]['type'], 'final')
+        result = events[-1]['result']
+        self.assertEqual(result['rows'], [['A000001', '15.00', None]])
+        self.assertEqual(result['sql'], revised['sql'])
+        self.assertEqual(result['context']['result_scope'], {'kind': 'accounts', 'ids': ['A000001'], 'complete': True})
+        self.assertEqual(len(result['execution']['generation_attempts']), 2)
+
+    def test_invalid_request_and_routing_clarification_skip_inference(self):
+        requests = self.use_gemini()
+        response = self.client.post('/chat', json={'question': '   '})
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(response.json(), {'outcome': 'rejected', 'reason': 'invalid_request'})
+        _, terminal = self.post_events({'question': 'Summarize this document.'})
+        self.assertEqual(terminal['type'], 'final')
+        self.assertEqual(terminal['result']['outcome'], 'clarification')
+        self.assertEqual(terminal['result']['execution']['generation_attempts'], [])
+        self.assertEqual(requests, [])
+
+    def test_disconnect_during_sql_execution_skips_eligible_repair(self):
+        started, release = Event(), Event()
+        candidate = {'sql': 'SELECT missing FROM accounts', 'row_meaning': 'One row per account.'}
+        requests = self.use_gemini(httpx.ByteStream(b''.join(self.frames(candidate))))
+        outcome = dict(outcome='failure', reason='database_error', sqlstate='42703')
+
+        def execute(*args, **kwargs):
+            started.set()
+            if not release.wait(5):
+                raise AssertionError('The disconnect fixture did not release the executor.')
+            return outcome
+
+        request_drain = RunControl.request_drain
+
+        def drain(control, reason):
+            request_drain(control, reason)
+            release.set()
+
+        async def send(message, incoming):
+            if message.get('body') and json.loads(message['body']).get('stage') == 'generate_sql':
+                self.assertTrue(await asyncio.to_thread(started.wait, 3))
+                incoming.put_nowait({'type': 'http.disconnect'})
+
+        with (
+            patch.object(sql_workflow, 'execute_sql', side_effect=execute) as execute_sql,
+            patch.object(RunControl, 'request_drain', drain),
+        ):
+            asyncio.run(self.stream_chat(send, body={'question': 'List accounts.'}, asgi_spec='2.4'))
+        self.assertEqual(execute_sql.call_count, 1)
+        self.assertEqual(len(requests), 1)
+        record_path, = self.directory.glob('*.json')
+        record = json.loads(record_path.read_text())
+        self.assertEqual(len(record['attempts']), 1)
+
+    def test_stream_closes_its_handoff_on_the_event_loop(self):
+        events = []
+        close = MemoryObjectSendStream.close
+
+        def close_on_loop(stream):
+            asyncio.get_running_loop()
+            close(stream)
+
+        async def send(message, _):
+            if message.get('body'):
+                events.append(json.loads(message['body']))
+
+        self.use_gemini(httpx.ByteStream(b''.join(self.frames(self.answer))))
+        with patch.object(MemoryObjectSendStream, 'close', close_on_loop):
+            asyncio.run(self.stream_chat(send), debug=True)
+        self.assertEqual(events[-1]['type'], 'final')
+
+    def test_disconnect_and_failed_send_hold_lock_until_provider_closes(self):
+        for asgi_spec, failed_send in (('2.3', False), ('2.4', False), ('2.4', True)):
+            with self.subTest(asgi_spec=asgi_spec, failed_send=failed_send), ExitStack() as stack:
+                first, last = self.frames(self.answer)
+                release, read_started, closed = Event(), Event(), Event()
+                saw_delta = asyncio.Event()
+                response_closed = asyncio.Event()
+                validated = []
+
+                class PausedStream(httpx.SyncByteStream):
+                    def __iter__(self):
+                        yield first
+                        read_started.set()
+                        if not release.wait(5):
+                            raise AssertionError('The disconnect fixture did not release the read.')
+                        yield last
+
+                    def close(self):
+                        closed.set()
+
+                requests = self.use_gemini(PausedStream(), stack=stack)
+
+                async def send(message, incoming):
+                    if message['type'] == 'http.response.start':
+                        self.assertEqual(message['status'], 200)
+                    elif message['body'] and json.loads(message['body'])['type'] == 'delta':
+                        self.assertTrue(await asyncio.to_thread(read_started.wait, 3))
+                        saw_delta.set()
+                        if failed_send:
+                            raise OSError('Connection closed.')
+                        incoming.put_nowait({'type': 'http.disconnect'})
+
+                async def exercise():
+                    async def run():
+                        await self.stream_chat(send, asgi_spec=asgi_spec)
+                        response_closed.set()
+
+                    request = asyncio.create_task(run())
+                    waiter = asyncio.create_task(saw_delta.wait())
+                    try:
+                        done, _ = await asyncio.wait(
+                            {request, waiter},
+                            timeout=3, return_when=asyncio.FIRST_COMPLETED,
+                        )
+                        if request in done:
+                            await request
+                        self.assertTrue(saw_delta.is_set())
+                        async with httpx.AsyncClient(
+                            transport=httpx.ASGITransport(app=api.app), base_url='http://test',
+                        ) as client:
+                            busy = await client.post('/summary', json=self.body)
+                            self.assertEqual(busy.status_code, 503)
+                        self.assertFalse(response_closed.is_set())
+                        self.assertFalse(closed.is_set())
+                    finally:
+                        release.set()
+                        waiter.cancel()
+                        await request
+
+                original = workflow.parse_summary
+
+                def validate(*args):
+                    validated.append(True)
+                    return original(*args)
+
+                with patch.object(workflow, 'parse_summary', side_effect=validate):
+                    asyncio.run(exercise())
+                self.assertTrue(closed.is_set())
+                self.assertEqual(len(requests), 1)
+                self.assertEqual(validated, [])
+                self.assertEqual(self.post_events({'question': 'Summarize this document.'})[-1]['type'], 'final')

@@ -56,7 +56,7 @@ class RunRecord:
             self.data['error'] = type(error).__name__ if error is not None else error_type
             self.data['outcome'] = 'success' if self.data['error'] is None else 'failure'
 
-    def save_result(self, directory: Path, result: dict) -> dict:
+    def save_result(self, directory: Path, result: dict, *, include_execution: bool = False) -> dict:
         # inject the workflow's final result dictionary into the RunRecord
         self.data['result'] = RESULT_JSON.dump_python(result, mode='json')
         path, record_error = None, None
@@ -64,7 +64,18 @@ class RunRecord:
             path = str(self.save(directory))
         except OSError:
             record_error = 'save_failed'
-        return dict(result, request_id=self.data['request_id'], run_record_path=path, record_error=record_error)
+        saved = dict(result, request_id=self.data['request_id'], run_record_path=path, record_error=record_error)
+        
+        # if requested, include the execution metadata in the saved result dictionary
+        if include_execution:
+            fields = ('attempt_id', 'model_seconds', 'usage_metadata')
+            saved['execution'] = dict(
+                request_seconds=self.data['request_seconds'],
+                generation_attempts=[{key: attempt[key] for key in fields} for attempt in self.data['attempts']],
+            )
+            if 'retrieval' in self.data:
+                saved['execution']['embedding'] = self.data['retrieval']['embedding']
+        return saved
 
     def save(self, directory: Path) -> Path:
         # write the RunRecord to a JSON file in the specified directory

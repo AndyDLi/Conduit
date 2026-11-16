@@ -1,20 +1,30 @@
 """Resolve a bounded turn and dispatch to one existing workflow."""
 
+from collections.abc import Iterator
+from contextlib import closing
 from datetime import date
 import re
 from typing import Annotated, Literal, TypedDict
 
+from langchain_core.messages import AIMessageChunk
 from langgraph.graph import END, START, StateGraph
+from langgraph.runtime import RunControl
 from langsmith import tracing_context
 import psycopg
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, ValidationError, field_validator
 
-from .model import get_tracing_mode
+from .model import chat_model_streaming, get_tracing_mode
 from .rag_workflow import run_rag
 from .seed.generate import REFERENCE_DATE
 from .source_lookup import document_header
 from .sql_workflow import run_sql
 from .workflow import run_summary
+
+PROGRESS_NODES = {
+    'resolve_context', 'load_document', 'retrieve_passages', 'generate_sql', 'execute_sql',
+    'repair_sql', 'execute_repaired_sql',
+}
+PREVIEW_NODES = {'generate_summary', 'generate_answer'}
 
 ID_COLUMNS = {'accounts': 'account_id', 'contracts': 'contract_id', 'tickets': 'ticket_id'}
 SelectionId = Annotated[str, StringConstraints(max_length=64, pattern=r'^[^\x00]*[^\s\x00][^\x00]*$')]
@@ -70,6 +80,7 @@ class ChatState(TypedDict, total=False):
     route: str
     row_scope: ResultScope | None
     background: str | None
+    include_execution: bool
     result: dict
 
 
@@ -196,6 +207,8 @@ def _dispatch(state: ChatState) -> ChatState:
         inputs['context'] = {'result_scope': scope.model_dump()} if scope else {}
         if state['background']:
             inputs['context']['previous_question'] = state['background']
+    if state.get('include_execution'):
+        inputs['include_execution'] = True
     result = runner(state['request'].question, **inputs)
     context = context.model_copy(update={'previous_question': state['request'].question})
     if route == 'sql' and result['outcome'] == 'answer':
@@ -226,6 +239,10 @@ def build_chat_graph():
     return graph.compile(name='chat')
 
 
+def _chat_result(state: ChatState) -> dict:
+    return dict(state['result'], context=state['context'].model_dump())
+
+
 def run_chat(question: str, **fields) -> dict:
     try:
         request = ChatRequest(question=question, **fields)
@@ -233,4 +250,30 @@ def run_chat(question: str, **fields) -> dict:
         return dict(workflow=None, outcome='rejected', reason='invalid_input')
     with tracing_context(enabled=get_tracing_mode() == 'requested'):
         state = build_chat_graph().invoke({'request': request})
-    return dict(state['result'], context=state['context'].model_dump())
+    return _chat_result(state)
+
+
+def stream_chat(request: ChatRequest, control: RunControl) -> Iterator[dict]:
+    result = None
+    with chat_model_streaming(control), tracing_context(enabled=get_tracing_mode() == 'requested'):
+        parts = build_chat_graph().stream(
+            {'request': request, 'include_execution': True},
+            version='v2', stream_mode=['updates', 'messages'], subgraphs=True, control=control,
+        )
+        with closing(parts):
+            for part in parts:
+                if part['type'] == 'messages':
+                    chunk, metadata = part['data']
+                    if isinstance(chunk, AIMessageChunk) and metadata.get('langgraph_node') in PREVIEW_NODES:
+                        if text := chunk.text:
+                            yield dict(type='delta', text=text)
+                elif part['type'] == 'updates':
+                    for node, update in part['data'].items():
+                        if node in PROGRESS_NODES:
+                            yield dict(type='progress', stage=node)
+                        if not part['ns'] and isinstance(update, dict) and 'result' in update:
+                            result = _chat_result(update)
+    if result is None:
+        raise RuntimeError('Chat graph finished without a result.')
+    result.setdefault('execution', {'request_seconds': None, 'generation_attempts': []})
+    yield dict(type='error' if result['outcome'] == 'failure' else 'final', result=result)
