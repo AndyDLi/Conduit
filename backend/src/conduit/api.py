@@ -6,6 +6,7 @@ from contextlib import closing
 from datetime import date
 import json
 import logging
+import os
 from threading import Lock
 from typing import Annotated
 
@@ -15,6 +16,7 @@ from anyio.streams.memory import MemoryObjectSendStream
 from fastapi import FastAPI, HTTPException, Path, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from langgraph.runtime import RunControl
 from pglast import ast, parse_sql
@@ -33,7 +35,16 @@ from .seed.generate import REFERENCE_DATE
 from .sql_workflow import run_sql
 from .workflow import run_summary
 
+def _configure_frontend_cors(application: FastAPI) -> None:
+    origin = os.environ.get('CONDUIT_FRONTEND_ORIGIN')
+    if origin == '*':
+        raise ValueError('CONDUIT_FRONTEND_ORIGIN must be an exact origin.')
+    if origin:
+        application.add_middleware(CORSMiddleware, allow_origins=[origin], allow_methods=['GET', 'POST'])
+
+
 app = FastAPI(title='Conduit') # initialize the FastAPI app
+_configure_frontend_cors(app) # configure CORS for the frontend origin specified in the environment variable
 logger = logging.getLogger('uvicorn.error') # initialize the logger for uvicorn error messages
 workflow_lock = Lock() # create a Thread lock to ensure only one inference request is processed at a time
 
