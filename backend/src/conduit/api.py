@@ -54,6 +54,7 @@ CitationId = Annotated[str, Path(max_length=76, pattern=r'^[^\x00]{1,64}:p[1-9][
 LookupLimit = Annotated[int, Query(ge=1, le=100)]
 LookupOffset = Annotated[int, Query(ge=0, le=10_000)]
 DEFAULT_REFERENCE_DATE = REFERENCE_DATE.isoformat()
+MAX_JS_SAFE_INTEGER = (1 << 53) - 1
 COMMON_FIELDS = ('workflow', 'outcome', 'reason', 'clarification', 'request_id', 'record_error')
 ANSWER_FIELDS = {
     'sql': ('sql', 'row_meaning', 'account_id', 'reference_date', 'columns', 'rows', 'truncated'),
@@ -193,7 +194,16 @@ def _chat_lines(body: ChatRequest, control: RunControl) -> Iterator[bytes]:
                     fields = COMMON_FIELDS + ('context', 'execution', 'retry_after')
                     if result['outcome'] == 'answer':
                         fields += ANSWER_FIELDS[result['workflow']] + ('scope_note',)
-                    event['result'] = {key: result[key] for key in fields if key in result}
+                    payload = {key: result[key] for key in fields if key in result}
+                    if result['outcome'] == 'answer' and result['workflow'] == 'sql':
+                        payload['rows'] = [
+                            [
+                                str(cell) if type(cell) is int and abs(cell) > MAX_JS_SAFE_INTEGER else cell
+                                for cell in row
+                            ]
+                            for row in result['rows']
+                        ]
+                    event['result'] = payload
                 line = json.dumps(RESULT_JSON.dump_python(event, mode='json'), ensure_ascii=False, allow_nan=False)
                 yield (line + '\n').encode()
     except Exception as error:

@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
+import { TurnResult } from './chat-result';
 import { ChatRequestError, readChatStream } from './chat-stream';
 import type { ChatContext, ChatResult } from './chat-stream';
 
@@ -12,7 +13,7 @@ const pageSize = 50;
 type Account = { account_id: string; name: string };
 type Document = { document_id: string; title: string; source_date: string };
 type Page<T> = { items: T[]; next_offset: number | null };
-type Turn = { question: string; result?: ChatResult; error?: string };
+type Turn = { question: string; result?: ChatResult; error?: string; wait?: number };
 
 function useLookup<T>(url: string | null) {
   const [loaded, setLoaded] = useState<{ url: string; page?: Page<T>; error?: string }>();
@@ -68,6 +69,7 @@ function Chat({ reset }: { reset: () => void }) {
     event.preventDefault();
     const question = draft.trim();
     if (!api || !date || !question || sending.current) return;
+    const started = performance.now();
     sending.current = true;
     setActive({ stage: '', preview: '' });
     const controller = new AbortController();
@@ -84,8 +86,9 @@ function Chat({ reset }: { reset: () => void }) {
           ? { ...current, stage: update.stage.replaceAll('_', ' ') }
           : { ...current, preview: current.preview + update.text }));
       });
+      const wait = (performance.now() - started) / 1000;
       if (result.context) setContext(result.context);
-      setTurns(previous => [...previous, { question, result }]);
+      setTurns(previous => [...previous, { question, result, wait }]);
       setDraft('');
     } catch (error) {
       const message = error instanceof ChatRequestError ? error.message : 'Request interrupted. Try again.';
@@ -147,16 +150,16 @@ function Chat({ reset }: { reset: () => void }) {
         {documentUrl && <div role="status">{documents?.error ?? (!documents ? 'Loading documents…'
           : !documents.page?.items.length ? 'No documents at this date.' : '')}</div>}
       </fieldset>
-      {turns.map(({ question, result, error }, index) => (
+      {turns.map(({ question, result, error, wait }, index) => (
         <article key={index}>
           <p><strong>{question}</strong></p>
-          <p>{error ?? result?.clarification ?? result?.reason?.replaceAll('_', ' ')
-            ?? (result?.outcome === 'answer' ? 'Answer ready.' : result?.outcome)}</p>
+          {error && <p role="alert">{error}</p>}
+          {result && api && <TurnResult result={result} api={api} wait={wait} />}
         </article>
       ))}
       {active && <article>
         <p role="status">{active.stage ? `Completed ${active.stage}. Waiting…` : 'Waiting for Conduit…'}</p>
-        {active.preview && <pre>{active.preview}</pre>}
+        {active.preview && <><p>Provisional output</p><pre>{active.preview}</pre></>}
       </article>}
       <form onSubmit={submit}>
         <label>Question

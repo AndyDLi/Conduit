@@ -165,9 +165,11 @@ def build_rag_graph(model: ChatModel | None, record: RunRecord):
             reference_date=state['reference_date'],
             metrics=metrics,
         )
+        source_fields = ('citation_id', 'account_id', 'title', 'source_date')
         record.data['retrieval'] = dict(
             outcome=evidence['outcome'], seconds=perf_counter() - started, passage_count=len(evidence['passages']),
-            embedding=metrics,
+            embedding=metrics, reference_date=state['reference_date'],
+            sources=[{key: passage[key] for key in source_fields} for passage in evidence['passages']],
         )
         if evidence['outcome'] != 'retrieved':
             result = _terminal_result(evidence['outcome'], evidence['reason'])
