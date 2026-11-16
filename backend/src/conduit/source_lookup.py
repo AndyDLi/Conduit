@@ -65,3 +65,11 @@ def get_passage(account_id: str, document_id: str, passage_number: int, referenc
     if passage is not None:
         passage['citation_id'] = f'{document_id}:p{passage_number}'
     return passage
+
+
+def document_header(document_id: str) -> tuple[str, date] | None:
+    with _read() as cursor:
+        row = cursor.execute(
+            'SELECT account_id, source_date FROM public.documents WHERE document_id = %s', (document_id,),
+        ).fetchone()
+    return (row['account_id'], row['source_date']) if row else None

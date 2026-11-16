@@ -183,3 +183,61 @@ class SqlExecutionTests(ReaderDatabase):
                     self.assertEqual(connection.execute(probe).fetchone(), before)
                     self.assertEqual(connection.execute('SELECT name FROM pg_catalog.pg_cursors').fetchall(), [])
                 self.assertEqual(sql_execution.execute_sql(read)['rows'], [(101,)])
+
+    def test_scoped_aggregate_filters_every_base_scan(self):
+        query = """
+            WITH counts AS (SELECT count(*) AS total FROM public.accounts)
+            SELECT total, (SELECT count(*) FROM public.contracts) FROM counts
+        """
+        result = sql_execution.execute_sql(query, result_scope={
+            'kind': 'accounts', 'ids': ['A002', 'A003'], 'complete': True,
+        })
+        self.assertEqual(result['outcome'], 'success')
+        self.assertEqual(result['rows'], [(2, 0)])
+        self.assertNotEqual(result['sql'], query)
+
+    def test_child_scope_cannot_read_an_unrelated_entity(self):
+        with patch.object(sql_execution, 'connect_reader', side_effect=AssertionError('Unexpected connection')):
+            result = sql_execution.execute_sql('SELECT count(*) FROM public.support_tickets', result_scope={
+                'kind': 'contracts', 'ids': ['C1'], 'complete': True,
+            })
+        self.assertEqual((result['outcome'], result['reason']), ('rejected', 'unsupported_scope'))
+
+    def test_chat_sql_repair_runs_with_the_same_scope_as_the_first_attempt(self):
+        import json
+        from pathlib import Path
+        import tempfile
+
+        from conduit import sql_workflow
+        from conduit.sql_candidate import SqlCandidate
+
+        candidates = [
+            SqlCandidate(sql='SELECT missing_column FROM public.accounts', row_meaning='Accounts'),
+            SqlCandidate(sql='SELECT count(*) FROM public.accounts', row_meaning='Account count'),
+        ]
+
+        def generate(prompt, model, record):
+            record.start_attempt(prompt, {})
+            return candidates.pop(0)
+
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(sql_workflow, 'RUN_DIRECTORY', Path(directory)),
+            patch.object(sql_workflow, 'generate_sql_candidate', side_effect=generate),
+            patch.dict(os.environ, LANGSMITH_TRACING='false'),
+        ):
+            result = sql_workflow.run_sql(
+                'Count those accounts', account_id='A002', context={
+                    'previous_question': 'List accounts',
+                    'result_scope': {'kind': 'accounts', 'ids': ['A001', 'A002'], 'complete': True},
+                },
+            )
+            self.assertEqual(result['outcome'], 'answer')
+            self.assertEqual(result['rows'], [(1,)])
+            record = json.loads(Path(result['run_record_path']).read_text(encoding='utf-8'))
+        first, second = record['attempts']
+        self.assertEqual(first['sql_execution']['sqlstate'], '42703')
+        for attempt in (first, second):
+            request = json.loads(attempt['prompt'].split('ACTUAL REQUEST:\n', 1)[1])
+            self.assertEqual(request['previous_question'], 'List accounts')
+            self.assertEqual(request['result_scope']['ids'], ['A001', 'A002'])

@@ -179,6 +179,7 @@ def run_summary(
     account_id: str | None = None,
     reference_date: str = REFERENCE_DATE.isoformat(),
     model: ChatModel | None = None,
+    previous_question: str | None = None,
 ) -> dict:
     record = RunRecord('summary')
     request_id = record.data['request_id']
@@ -204,6 +205,8 @@ def run_summary(
                 reference_date=reference_date,
             )
             record.data['input'] = state.copy()
+            if previous_question is not None:
+                state['question'] += f'\nPrevious question for context: {previous_question}'
             record.data['tracing'] = get_tracing_mode()
             
             # run the summary workflow with or without tracing context
