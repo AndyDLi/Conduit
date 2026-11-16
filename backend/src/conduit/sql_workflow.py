@@ -143,6 +143,7 @@ def run_sql(
     reference_date: str = REFERENCE_DATE.isoformat(),
     model: ChatModel | None = None,
     context: dict | None = None,
+    include_execution: bool = False,
 ) -> dict:
     record = RunRecord('sql')
     request_id = record.data['request_id']
@@ -178,6 +179,6 @@ def run_sql(
         record.finish(failure, error_type=model_error or (
             result.get('reason') if result['outcome'] == 'failure' else None
         ))
-        saved_result = record.save_result(RUN_DIRECTORY, result)
+        saved_result = record.save_result(RUN_DIRECTORY, result, include_execution=include_execution)
 
     return saved_result

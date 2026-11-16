@@ -1,23 +1,32 @@
 """Serve Conduit's workflows over a local HTTP serve via FastAPI."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from concurrent.futures import CancelledError
+from contextlib import closing
 from datetime import date
+import json
 import logging
 from threading import Lock
 from typing import Annotated
 
+from anyio import BrokenResourceError, ClosedResourceError, create_memory_object_stream, create_task_group
+from anyio import from_thread, to_thread
+from anyio.streams.memory import MemoryObjectSendStream
 from fastapi import FastAPI, HTTPException, Path, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
+from langgraph.runtime import RunControl
 from pglast import ast, parse_sql
 from pglast.parser import ParseError
 from pglast.stream import RawStream
 from pglast.visitors import Visitor
 import psycopg
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
+from starlette.types import Receive, Scope, Send
 
 from . import source_lookup
+from .chat_workflow import ChatRequest, stream_chat
 from .rag_workflow import run_rag
 from .run_record import RESULT_JSON
 from .seed.generate import REFERENCE_DATE
@@ -162,6 +171,77 @@ def _serve(workflow: str, run: Callable[..., dict], body: SqlRequest) -> JSONRes
         return JSONResponse(dict(workflow=workflow, outcome='failure', reason='unexpected_error'), status_code=500)
 
 
+def _chat_lines(body: ChatRequest, control: RunControl) -> Iterator[bytes]:
+    try:
+        with closing(stream_chat(body, control)) as events:
+            for event in events:
+                if control.drain_requested:
+                    return
+                if 'result' in event:
+                    result = event['result']
+                    fields = COMMON_FIELDS + ('context', 'execution', 'retry_after')
+                    if result['outcome'] == 'answer':
+                        fields += ANSWER_FIELDS[result['workflow']] + ('scope_note',)
+                    event['result'] = {key: result[key] for key in fields if key in result}
+                line = json.dumps(RESULT_JSON.dump_python(event, mode='json'), ensure_ascii=False, allow_nan=False)
+                yield (line + '\n').encode()
+    except Exception as error:
+        if not control.drain_requested:
+            logger.error('Unexpected chat workflow error (%s).', type(error).__name__)
+            yield b'{"type":"error","result":{"outcome":"failure","reason":"unexpected_error"}}\n'
+
+
+class _ChatResponse(StreamingResponse):
+    def __init__(self, body: ChatRequest):
+        super().__init__((), media_type='application/x-ndjson')
+        self.request_body = body
+        self.control = RunControl()
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if not workflow_lock.acquire(blocking=False):
+            busy = JSONResponse(dict(workflow=None, outcome='failure', reason='inference_busy'), status_code=503)
+            await busy(scope, receive, send)
+            return
+        try:
+            await self._send_chat(receive, send)
+        finally:
+            workflow_lock.release()
+
+    async def _send_chat(self, receive: Receive, send: Send) -> None:
+        outbound, incoming = create_memory_object_stream[bytes](1)
+        self.body_iterator = incoming
+
+        async def produce() -> None:
+            with outbound:
+                await to_thread.run_sync(self._produce, outbound)
+
+        async with create_task_group() as tasks:
+            async def watch_disconnect() -> None:
+                await self.listen_for_disconnect(receive)
+                self.control.request_drain('client_disconnected')
+                tasks.cancel_scope.cancel()
+
+            tasks.start_soon(watch_disconnect)
+            tasks.start_soon(produce)
+            try:
+                await super().stream_response(send)
+            except OSError:
+                return
+            finally:
+                self.control.request_drain('client_disconnected')
+                incoming.close()
+                tasks.cancel_scope.cancel()
+
+    def _produce(self, outbound: MemoryObjectSendStream[bytes]) -> None:
+        with closing(_chat_lines(self.request_body, self.control)) as lines:
+            try:
+                for line in lines:
+                    from_thread.run(outbound.send, line)
+            except (BrokenResourceError, ClosedResourceError, CancelledError):
+                if not self.control.drain_requested:
+                    raise
+
+
 @app.exception_handler(RequestValidationError)
 @app.exception_handler(400)
 async def invalid_request(_: Request, __: Exception) -> JSONResponse:
@@ -201,6 +281,11 @@ def summary(body: SummaryRequest) -> JSONResponse:
 @app.post('/rag')
 def rag(body: SummaryRequest) -> JSONResponse:
     return _serve('rag', run_rag, body)
+
+
+@app.post('/chat')
+async def chat(body: ChatRequest) -> StreamingResponse:
+    return _ChatResponse(body)
 
 
 @app.get('/accounts')

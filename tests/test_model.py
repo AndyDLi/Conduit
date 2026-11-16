@@ -1,3 +1,4 @@
+from contextlib import closing
 import json
 import os
 import unittest
@@ -5,6 +6,8 @@ from unittest.mock import patch
 
 import httpx
 from langchain_core.messages import AIMessage
+from langgraph.errors import GraphDrained
+from langgraph.runtime import RunControl
 from langsmith import Client as TraceClient, tracing_context
 
 from conduit import model
@@ -22,10 +25,10 @@ def gemini_response(text, finish='stop', *, input_tokens=850, output_tokens=50):
     })
 
 
-def gemini_model(respond):
+def gemini_model(respond, *, disable_streaming=True):
     return model._Gemini(
         model=model.GEMINI_MODEL, api_key='test-gemini-key', vertexai=False, max_retries=1,
-        timeout=120, disable_streaming=True, client_args={'transport': httpx.MockTransport(respond)},
+        timeout=120, disable_streaming=disable_streaming, client_args={'transport': httpx.MockTransport(respond)},
     )
 
 
@@ -55,6 +58,27 @@ class ModelTests(unittest.TestCase):
         payload, = sent
         self.assertEqual(payload['contents'][0]['parts'][0]['text'], prompt)
         self.assertEqual(payload['generationConfig']['responseJsonSchema'], schema)
+
+    def test_drained_model_stream_stops_before_its_next_read(self):
+        reads = []
+
+        class ObservedStream(httpx.SyncByteStream):
+            def __iter__(self):
+                for text in ('First', 'Second'):
+                    reads.append(text)
+                    yield b'data: ' + gemini_response(text).content + b'\n\n'
+
+        response = httpx.Response(200, headers={'Content-Type': 'text/event-stream'}, stream=ObservedStream())
+        self.addCleanup(response.close)
+        native = gemini_model(lambda _: response, disable_streaming=False)
+        self.addCleanup(native.client.close)
+        control = RunControl()
+        with model.chat_model_streaming(control), closing(native.stream('Hello')) as stream:
+            self.assertEqual(next(stream).text, 'First')
+            control.request_drain('client_disconnected')
+            with self.assertRaises(GraphDrained):
+                next(stream)
+        self.assertEqual(reads, ['First'])
 
     def test_rate_limit_stops_after_one_http_attempt_and_preserves_retry_after(self):
         calls = []
