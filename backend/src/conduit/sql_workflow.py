@@ -33,6 +33,7 @@ class SqlState(TypedDict, total=False):
     candidate: SqlCandidate
     result: dict | None
     model_error: str
+    context: dict | None
 
 
 def _can_repair(result: dict) -> bool:
@@ -68,7 +69,9 @@ def build_sql_graph(model: ChatModel | None, record: RunRecord):
     def execute(state: SqlState, *, repaired: bool = False) -> dict:
         # runs the generated SQL against the database and records the outcome
         candidate = state['candidate']
-        result = execute_sql(candidate.sql)
+        context = state.get('context')
+        account = state['account_id'] if context is not None else None
+        result = execute_sql(candidate.sql, account_id=account, result_scope=(context or {}).get('result_scope'))
         record.data['attempts'][-1]['sql_execution'] = {
             key: result[key] for key in ('outcome', 'reason', 'sqlstate', 'execution_seconds') if key in result
         }
@@ -76,7 +79,7 @@ def build_sql_graph(model: ChatModel | None, record: RunRecord):
         if result['outcome'] == 'success':
             result.update(
                 outcome='answer',
-                sql=candidate.sql,
+                sql=result.get('sql', candidate.sql),
                 row_meaning=candidate.row_meaning,
                 account_id=state['account_id'],
                 reference_date=state['reference_date'],
@@ -96,6 +99,7 @@ def build_sql_graph(model: ChatModel | None, record: RunRecord):
                 state['account_id'],
                 state['reference_date'],
                 repair={'failed_sql': state['candidate'].sql, 'hint': REPAIR_HINTS[first['sqlstate']]},
+                context=state.get('context'),
             )
         except SqlPromptTooLong:
             return {'result': dict(first, reason='repair_prompt_too_long')}
@@ -138,6 +142,7 @@ def run_sql(
     account_id: str | None = None,
     reference_date: str = REFERENCE_DATE.isoformat(),
     model: ChatModel | None = None,
+    context: dict | None = None,
 ) -> dict:
     record = RunRecord('sql')
     request_id = record.data['request_id']
@@ -146,7 +151,7 @@ def run_sql(
 
     try:
         try:
-            prompt = build_sql_prompt(question, account_id, reference_date)
+            prompt = build_sql_prompt(question, account_id, reference_date, context=context)
         except SqlPromptTooLong:
             result['reason'] = 'prompt_too_long'
         except ValueError:
@@ -154,8 +159,8 @@ def run_sql(
         else:
             # create the initial SQL state and record the prompt and tracing mode
             state = SqlState(question=question, account_id=account_id, reference_date=reference_date)
-            record.data['input'] = state.copy()
-            state['prompt'] = prompt
+            record.data['input'] = dict(state, context=context) if context is not None else state.copy()
+            state.update(prompt=prompt, context=context)
             record.data['tracing'] = get_tracing_mode()
             
             # invoke the SQL workflow graph with tracing enabled if requested

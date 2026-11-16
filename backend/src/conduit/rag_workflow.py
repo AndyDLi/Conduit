@@ -32,6 +32,7 @@ class InvalidRagResponse(ValueError):
 
 class RagState(TypedDict, total=False):
     question: str
+    previous_question: str | None
     account_id: str | None
     document_id: str | None
     reference_date: str
@@ -126,13 +127,15 @@ Answer:
 """
 
 
-def _build_prompt(question: str, scope: dict, passages: list[dict]) -> str:
+def _build_prompt(question: str, scope: dict, passages: list[dict], *, previous_question: str | None = None) -> str:
     data = dict(
         scope,
         question=question,
         passages=[{key: item[key] for key in ('citation_id', 'source_date', 'text')} for item in passages],
     )
     
+    if previous_question:
+        data['previous_question'] = previous_question
     return (
         'Answer the question directly using only the dated passages. First check whether any passage addresses '
         'the specific question. If none does, return {"claims":[],"missing_evidence":"The passages do not '
@@ -175,7 +178,7 @@ def build_rag_graph(model: ChatModel | None, record: RunRecord):
         # build the prompt for the model using the retrieved evidence
         scope = {key: evidence[key] for key in ('account_id', 'document_id', 'reference_date')}
         passages = evidence['passages']
-        prompt = _build_prompt(state['question'], scope, passages)
+        prompt = _build_prompt(state['question'], scope, passages, previous_question=state.get('previous_question'))
         if len(prompt.encode('utf-8')) > MAX_PROMPT_BYTES:
             return {'result': _terminal_result('rejected', 'prompt_too_long')}
         return dict(scope=scope, passages=passages, prompt=prompt)
@@ -232,6 +235,7 @@ def run_rag(
     document_id: str | None = None,
     reference_date: str = REFERENCE_DATE.isoformat(),
     model: ChatModel | None = None,
+    previous_question: str | None = None,
 ) -> dict:
     record = RunRecord('rag')
     result = _terminal_result('rejected', 'invalid_input')
@@ -240,7 +244,7 @@ def run_rag(
         scope = dict(account_id=account_id, document_id=document_id, reference_date=reference_date)
         if validate_retrieval_input(question, **scope) is not None:
             # prepare the initial state for the RAG workflow
-            state = RagState(question=question, **scope)
+            state = RagState(question=question, previous_question=previous_question, **scope)
             record.data['input'] = state.copy()
             record.data['tracing'] = get_tracing_mode()
             request_id = record.data['request_id']
