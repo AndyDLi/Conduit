@@ -74,6 +74,33 @@ rejections (422) and failures (500). Provider limits return 429, with a generati
 reason and a readable message. A reliable retry delay appears in the `Retry-After` header.
 The API runs one workflow at a time and returns 503 with `inference_busy` when another is running. Use `request_id` to find the record under `data/runs/`. If the save fails, `record_error` reports it alongside the outcome.
 
+### Run the Local Chat
+
+Start the seeded PostgreSQL service before opening the account and document selectors. From the
+repository root, load the private backend settings and start FastAPI in one terminal.
+
+```bash
+set -a
+source backend/.env
+set +a
+export CONDUIT_FRONTEND_ORIGIN=http://127.0.0.1:3000
+PYTHONPATH=backend/src .venv/bin/python -m uvicorn conduit.api:app --host 127.0.0.1 --port 8000
+```
+
+In another terminal, use Node.js 22.18 or newer and npm from the checkout environment.
+
+```bash
+cd frontend
+cp .env.example .env.local
+npm ci
+npm run dev
+```
+
+Open [Conduit](http://127.0.0.1:3000). The frontend reads `NEXT_PUBLIC_CONDUIT_API_URL` from
+`.env.local`. If you change ports, update the backend origin and frontend API URL to match.
+The browser keeps the transcript and bounded follow-up context in memory. **New chat** clears
+both and restores the snapshot date.
+
 ### Streaming Chat
 
 `POST /chat` accepts a `question`, optional current selections, an optional `context` from the

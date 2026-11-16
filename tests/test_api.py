@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 from anyio.streams.memory import MemoryObjectSendStream
 import httpx
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
 
@@ -23,6 +24,26 @@ from conduit import api, chat_workflow, model, rag_workflow, sql_workflow, workf
 
 
 QUESTION = {'question': 'Show the active contracts.'}
+
+
+class FrontendCorsTests(unittest.TestCase):
+    def test_only_the_configured_origin_receives_browser_permission(self):
+        application = FastAPI()
+        origin = 'http://127.0.0.1:3000'
+        with patch.dict(os.environ, {'CONDUIT_FRONTEND_ORIGIN': origin}):
+            api._configure_frontend_cors(application)
+        with TestClient(application) as client:
+            headers = {
+                'Access-Control-Request-Method': 'POST',
+                'Access-Control-Request-Headers': 'Content-Type',
+            }
+            allowed = client.options('/chat', headers=dict(headers, Origin=origin))
+            denied = client.options('/chat', headers=dict(headers, Origin='http://127.0.0.1:3001'))
+        self.assertEqual(allowed.status_code, 200)
+        self.assertEqual(allowed.headers['Access-Control-Allow-Origin'], origin)
+        self.assertNotIn('Access-Control-Allow-Credentials', allowed.headers)
+        self.assertEqual(denied.status_code, 400)
+        self.assertNotIn('Access-Control-Allow-Origin', denied.headers)
 
 
 class ApiTests(unittest.TestCase):
