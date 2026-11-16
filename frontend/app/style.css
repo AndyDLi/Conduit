@@ -2,3 +2,10 @@ main { max-width: 48rem; margin: 2rem auto; padding: 0 1rem; overflow-wrap: anyw
 label { display: block; margin: 0.5rem 0; }
 select, input { max-width: 100%; }
 pre { white-space: pre-wrap; }
+article { margin-block: 1.5rem; }
+summary { cursor: pointer; }
+.table-scroll { max-width: 100%; overflow-x: auto; }
+table { border-collapse: collapse; }
+th, td { border: 1px solid #b7b7b7; padding: 0.35rem 0.6rem; text-align: left; vertical-align: top; }
+th { white-space: nowrap; }
+td { white-space: pre-wrap; }

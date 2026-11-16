@@ -121,12 +121,22 @@ until a terminal event arrives:
 Replace the preview and its citations with the terminal result. If the connection closes before
 `final` or `error`, clear the preview and mark the request interrupted. Display citation links
 from the final answer's `sources`. SQL streams stages and returns the executed query and typed
-rows with the final answer.
+rows with the final answer. SQL decimals and dates are strings, null remains null, and streamed
+integer cells outside JavaScript's safe integer range are decimal strings with their original
+PostgreSQL column type metadata.
 
 When available, `result.execution` reports each generation attempt once with its ID, model
 duration, and provider usage. A SQL repair can add one attempt. Unknown usage is null.
-RAG reports query embedding metrics separately. The workflow duration is the local run record's
-measurement and excludes response delivery. Use `request_id` to find the local run record.
+RAG reports query embedding metrics separately. Its `execution.retrieval` includes the retrieval
+duration in seconds, the reference date, and references to the retrieved passages. The execution
+panel uses these references for passages considered by retrieval. Inline citations link to the
+passages cited in the validated answer.
+
+The execution panel shows browser wait from submission through the parsed terminal event.
+Workflow duration comes from the local run record and excludes response delivery. Use `request_id`
+to find the record. Response caching is currently inactive. When a cache hit supplies
+`cache.original` with an original request ID and execution summary, the panel displays that run
+under its own heading alongside the current request.
 
 Disconnect signals the graph to stop before its next step. A blocking read can take until its
 transport timeout to unwind. Conduit releases the shared inference slot when the worker has

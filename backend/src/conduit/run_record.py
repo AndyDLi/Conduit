@@ -73,8 +73,9 @@ class RunRecord:
                 request_seconds=self.data['request_seconds'],
                 generation_attempts=[{key: attempt[key] for key in fields} for attempt in self.data['attempts']],
             )
-            if 'retrieval' in self.data:
-                saved['execution']['embedding'] = self.data['retrieval']['embedding']
+            if (retrieval := self.data.get('retrieval')) is not None:
+                saved['execution']['embedding'] = retrieval['embedding']
+                saved['execution']['retrieval'] = {key: retrieval[key] for key in ('seconds', 'reference_date', 'sources')}
         return saved
 
     def save(self, directory: Path) -> Path:

@@ -444,10 +444,11 @@ class ChatApiTests(unittest.TestCase):
     def test_rag_stream_keeps_embedding_metrics_separate(self):
         answer = {'claims': self.answer['facts'], 'missing_evidence': None}
         requests = self.use_gemini(httpx.ByteStream(b''.join(self.frames(answer))))
+        uncited = dict(self.source, citation_id='D1:p2', passage_number=2, text='Uncited passage.', distance=0.2)
 
         def retrieve(_, *, metrics, **scope):
             metrics.update(attempts=1, seconds=0.1)
-            return dict(scope, outcome='retrieved', passages=[dict(self.source, distance=0.1)])
+            return dict(scope, outcome='retrieved', passages=[dict(self.source, distance=0.1), uncited])
 
         with patch.object(rag_workflow, 'retrieve_evidence', side_effect=retrieve):
             events = self.post_events(dict(self.body, question='What evidence documents the export issue?'))
@@ -455,10 +456,35 @@ class ChatApiTests(unittest.TestCase):
         self.assertEqual(terminal['type'], 'final')
         result = terminal['result']
         self.assertEqual(result['answer'], answer)
+        self.assertEqual([source['citation_id'] for source in result['sources']], ['D1:p1'])
+        retrieval = result['execution']['retrieval']
+        self.assertEqual(retrieval['reference_date'], '2026-10-20')
+        self.assertGreaterEqual(retrieval['seconds'], 0)
+        self.assertEqual(retrieval['sources'], [
+            {key: source[key] for key in ('citation_id', 'account_id', 'title', 'source_date')}
+            for source in (self.source, uncited)
+        ])
+        self.assertNotIn('Uncited passage.', json.dumps(terminal))
+        self.assertNotIn('run_record_path', result)
+        self.assertNotIn('prompt', result['execution'])
         self.assertEqual(result['execution']['embedding']['attempts'], 1)
         self.assertIsNone(result['execution']['embedding']['input_tokens'])
         self.assertEqual(len(requests), 1)
         self.assertEqual(len(result['execution']['generation_attempts']), 1)
+
+    def test_sql_stream_preserves_integers_outside_javascript_safe_range(self):
+        candidate = dict(sql='SELECT 9007199254740993::int8 FROM accounts', row_meaning='One row per account.')
+        self.use_gemini(httpx.ByteStream(b''.join(self.frames(candidate))))
+        values = (9007199254740993, -9007199254740993, 9007199254740991, False, None, Decimal('15.00'))
+        columns = [{'name': 'value', 'type_oid': oid} for oid in (20, 20, 20, 16, 25, 1700)]
+        read = dict(outcome='success', columns=columns, rows=[values], truncated=False)
+        with patch.object(sql_workflow, 'execute_sql', return_value=read):
+            terminal = self.post_events({'question': 'List accounts.'})[-1]
+        self.assertEqual(terminal['type'], 'final')
+        self.assertEqual(terminal['result']['columns'], columns)
+        self.assertEqual(terminal['result']['rows'], [
+            ['9007199254740993', '-9007199254740993', 9007199254740991, False, None, '15.00'],
+        ])
 
     def test_sql_repair_only_emits_validated_rows_and_two_attempts(self):
         original = {'sql': 'SELECT missing FROM accounts', 'row_meaning': 'One row per account.'}
