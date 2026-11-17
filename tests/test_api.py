@@ -6,21 +6,29 @@ from decimal import Decimal
 import json
 import os
 from pathlib import Path
+import socket
+from time import sleep
 from tempfile import TemporaryDirectory
 from threading import Event
 import unittest
 from unittest.mock import patch
+from uuid import uuid4
 
 from anyio.streams.memory import MemoryObjectSendStream
 import httpx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from google import genai
+from google.genai.types import HttpOptions
 from langchain_core.messages import AIMessage
 
 from langgraph.runtime import RunControl
 from langsmith import Client as TraceClient
+from redis import Redis, RedisError
 
-from conduit import api, chat_workflow, model, rag_workflow, sql_workflow, workflow
+from conduit import api, chat_workflow, model, rag_workflow, response_cache, retrieval, sql_workflow, workflow
+
+SOCKET_CONNECT = socket.socket.connect
 
 
 QUESTION = {'question': 'Show the active contracts.'}
@@ -297,7 +305,8 @@ class ChatApiTests(unittest.TestCase):
         self.client = self.enterContext(TestClient(api.app))
         self.directory = Path(self.enterContext(TemporaryDirectory()))
         self.enterContext(patch.dict(os.environ, LANGSMITH_TRACING='false', LANGSMITH_API_KEY='',
-                                     GEMINI_API_KEY='test-gemini-key'))
+                                     GEMINI_API_KEY='test-gemini-key', CONDUIT_REDIS_PORT='',
+                                     CONDUIT_CACHE_REVISION=''))
         self.enterContext(patch('socket.socket.connect', side_effect=AssertionError('Unexpected network access.')))
         for branch in (workflow, rag_workflow, sql_workflow):
             self.enterContext(patch.object(branch, 'RUN_DIRECTORY', self.directory))
@@ -349,6 +358,281 @@ class ChatApiTests(unittest.TestCase):
             'headers': [(b'content-type', b'application/json')], 'server': ('test', 80), 'client': ('test', 1),
         }
         await asyncio.wait_for(api.app(scope, incoming.get, lambda message: send(message, incoming)), timeout=10)
+
+    def enable_response_cache(self):
+        self.enterContext(patch.dict(os.environ, CONDUIT_REDIS_PORT='6380', CONDUIT_CACHE_REVISION='test-v1',
+                                     PGHOST='127.0.0.1', PGPORT='5433', PGDATABASE='conduit'))
+        entries = {}
+        read = self.enterContext(patch.object(Redis, 'get', side_effect=entries.get))
+
+        def save(key, value, *, ex):
+            self.assertEqual(ex, 600)
+            entries[key] = value
+            return True
+
+        write = self.enterContext(patch.object(Redis, 'set', side_effect=save))
+        return entries, read, write
+
+    def test_summary_repeat_reuses_answer_with_inherited_document(self):
+        entries, _, _ = self.enable_response_cache()
+        requests = self.use_gemini(httpx.ByteStream(b''.join(self.frames(self.answer))))
+        fresh = self.post_events(self.body)[-1]['result']
+        events = self.post_events({'question': self.body['question'], 'context': fresh['context']})
+        reused = events[-1]['result']
+        self.assertEqual(fresh.get('cache'), {'status': 'miss'})
+        self.assertEqual([event['type'] for event in events], ['progress', 'final'])
+        self.assertEqual(reused['cache'], {'status': 'hit', 'original': {
+            'request_id': fresh['request_id'], 'execution': fresh['execution'],
+        }})
+        self.assertEqual(reused['execution']['generation_attempts'], [])
+        for field in ('sources', 'summary', 'context'):
+            self.assertEqual(reused[field], fresh[field])
+        self.assertNotIn('request_id', reused)
+        self.assertEqual(len(requests), 1)
+        stored, = entries.values()
+        self.assertNotIn('run_record_path', stored)
+        self.assertNotIn('"prompt"', stored)
+
+    def allow_redis_connections(self, port):
+        def connect_redis(sock, address):
+            self.assertEqual(address, ('127.0.0.1', port))
+            return SOCKET_CONNECT(sock, address)
+
+        self.enterContext(patch.object(socket.socket, 'connect', new=connect_redis))
+
+    def test_cache_outage_still_runs_summary_once(self):
+        endpoint = self.enterContext(socket.socket())
+        endpoint.bind(('127.0.0.1', 0))
+        port = int(os.getenv('CONDUIT_TEST_STOPPED_REDIS_PORT', endpoint.getsockname()[1]))
+        self.allow_redis_connections(port)
+        self.enterContext(patch.dict(os.environ, CONDUIT_REDIS_PORT=str(port), CONDUIT_CACHE_REVISION='outage',
+                                     PGHOST='127.0.0.1', PGPORT='5433', PGDATABASE='conduit'))
+        write = self.enterContext(patch.object(Redis, 'set'))
+        requests = self.use_gemini(httpx.ByteStream(b''.join(self.frames(self.answer))))
+        terminal = self.post_events(self.body)[-1]
+        self.assertEqual(terminal['type'], 'final')
+        self.assertEqual(terminal['result']['summary'], self.answer)
+        self.assertEqual(terminal['result'].get('cache'), {'status': 'unavailable'})
+        write.assert_not_called()
+        self.assertEqual(len(requests), 1)
+
+    def test_cache_write_failure_returns_computed_answer(self):
+        _, _, write = self.enable_response_cache()
+        write.side_effect = RedisError('write failed')
+        requests = self.use_gemini(httpx.ByteStream(b''.join(self.frames(self.answer))))
+        result = self.post_events(self.body)[-1]['result']
+        self.assertEqual(result['summary'], self.answer)
+        self.assertEqual(result.get('cache'), {'status': 'unavailable'})
+        self.assertEqual(len(requests), 1)
+
+    def test_changed_dependency_or_selection_misses_and_missing_revision_bypasses(self):
+        self.enable_response_cache()
+        requests = self.use_gemini(*(httpx.ByteStream(b''.join(self.frames(self.answer))) for _ in range(5)))
+        bodies = (
+            (self.body, 'test-v1', 'miss'),
+            (dict(self.body, reference_date='2026-10-19'), 'test-v1', 'miss'),
+            (self.body, 'test-v2', 'miss'),
+            (self.body, '', 'bypassed'),
+            (self.body, 'test-v2', 'hit'),
+        )
+        observed = []
+        for body, revision, _ in bodies:
+            with patch.dict(os.environ, CONDUIT_CACHE_REVISION=revision):
+                observed.append(self.post_events(body)[-1]['result'].get('cache', {}).get('status'))
+        self.assertEqual(observed, [expected for _, _, expected in bodies])
+        self.assertEqual(len(requests), 4)
+
+    def test_summary_cache_keeps_document_and_account_selections_isolated(self):
+        self.enable_response_cache()
+        variants = [('A1', 'D1'), ('A1', 'D2'), ('A2', 'D3')]
+        answers = [
+            dict(self.answer, facts=[{'text': f'Note for {document}.', 'citations': [f'{document}:p1']}])
+            for _, document in variants
+        ]
+        requests = self.use_gemini(*(httpx.ByteStream(b''.join(self.frames(answer))) for answer in answers))
+        for (account, document), answer in zip(variants, answers, strict=True):
+            source = dict(self.source, account_id=account, document_id=document, citation_id=f'{document}:p1')
+            body = dict(self.body, account_id=account, document_id=document)
+            loaded = dict(document=source, account_id=account, passages=[source])
+            with (
+                patch.object(chat_workflow, 'document_header', return_value=(account, date(2026, 10, 1))),
+                patch.object(workflow, 'load_document', return_value=loaded),
+            ):
+                results = [self.post_events(body)[-1]['result'] for _ in range(2)]
+            self.assertEqual([result['cache']['status'] for result in results], ['miss', 'hit'])
+            self.assertEqual(results[1]['sources'], [source])
+            self.assertEqual(results[1]['summary'], answer)
+        self.assertEqual(len(requests), 3)
+
+    def test_code_data_and_model_changes_invalidate_the_cached_answer(self):
+        self.enable_response_cache()
+        requests = self.use_gemini(*(httpx.ByteStream(b''.join(self.frames(self.answer))) for _ in range(4)))
+        code, (relational, corpus) = response_cache._deployment_files()
+        candidates = [
+            patch.object(response_cache, '_deployment_files', return_value=(code + '-changed', [relational, corpus])),
+            patch.object(response_cache, '_deployment_files',
+                         return_value=(code, [dict(relational, seed=43), dict(corpus, seed=43)])),
+            patch.object(response_cache, 'GEMINI_MODEL', 'changed-model'),
+        ]
+        self.assertEqual(self.post_events(self.body)[-1]['result']['cache']['status'], 'miss')
+        for change in candidates:
+            with change:
+                self.assertEqual(self.post_events(self.body)[-1]['result']['cache']['status'], 'miss')
+        self.assertEqual(self.post_events(self.body)[-1]['result']['cache']['status'], 'hit')
+        self.assertEqual(len(requests), 4)
+
+    def test_sql_cache_keeps_ordered_follow_up_scope_and_exact_values(self):
+        self.enable_response_cache()
+        original = dict(sql='SELECT missing FROM accounts', row_meaning='One row per account.')
+        revised = dict(original, sql='SELECT account_id, 15.00 AS amount FROM accounts')
+        candidates = (original, revised, revised, revised)
+        requests = self.use_gemini(*(httpx.ByteStream(b''.join(self.frames(item))) for item in candidates))
+        answer = dict(outcome='success', columns=[{'name': 'account_id', 'type_oid': 25},
+                                                 {'name': 'amount', 'type_oid': 1700}],
+                      rows=[('A000001', Decimal('15.00'))], truncated=False)
+        body = {'question': 'List those accounts', 'context': {'previous_question': 'List accounts',
+                'result_scope': dict(kind='accounts', ids=['A000001', 'A000002'], complete=True)}}
+        with patch.object(sql_workflow, 'execute_sql', side_effect=[
+            dict(outcome='failure', reason='database_error', sqlstate='42703'), answer, answer, answer,
+        ]):
+            results = [self.post_events(body)[-1]['result'] for _ in range(2)]
+            body['context']['result_scope']['ids'].reverse()
+            results.append(self.post_events(body)[-1]['result'])
+            body['context']['previous_question'] = 'Count accounts'
+            results.append(self.post_events(body)[-1]['result'])
+        self.assertEqual([result.get('cache', {}).get('status') for result in results], ['miss', 'hit', 'miss', 'miss'])
+        fresh, reused = results[:2]
+        self.assertEqual(reused['rows'], [['A000001', '15.00']])
+        self.assertEqual(reused['context'], fresh['context'])
+        self.assertEqual(len(reused['cache']['original']['execution']['generation_attempts']), 2)
+        self.assertEqual(reused['execution']['generation_attempts'], [])
+        self.assertEqual(len(requests), 4)
+
+    def test_rag_hit_skips_query_embedding_and_requires_the_serving_index(self):
+        self.enable_response_cache()
+        answer = {'claims': self.answer['facts'], 'missing_evidence': 'No dates were given.'}
+        requests = self.use_gemini(*(httpx.ByteStream(b''.join(self.frames(answer))) for _ in range(3)))
+        query_embeddings = []
+
+        def retrieve(question, *, metrics, **scope):
+            query_embeddings.append(question)
+            metrics.update(attempts=1, seconds=0.1)
+            return dict(scope, outcome='retrieved', passages=[dict(self.source, distance=0.1)])
+
+        body = dict(self.body, question='What evidence documents the export issue?')
+        with patch('psycopg.connect') as postgres, patch.object(rag_workflow, 'retrieve_evidence', side_effect=retrieve):
+            index_rows = postgres.return_value.__enter__.return_value.execute.return_value.fetchall
+            index_rows.return_value = [(101, 'gemini-embedding-2', 'qa-v1', 'corpus-v2', 'source-1', 2400)]
+            fresh = self.post_events(body)[-1]['result']
+            self.assertEqual(fresh['outcome'], 'answer', fresh.get('reason'))
+            reused = self.post_events(body)[-1]['result']
+            index_rows.return_value = [(102, 'gemini-embedding-2', 'qa-v1', 'corpus-v2', 'source-1', 2400)]
+            republished = self.post_events(body)[-1]['result']
+            index_rows.return_value = []
+            missing = self.post_events(body)[-1]['result']
+        self.assertEqual([result.get('cache', {}).get('status') for result in (fresh, reused, republished, missing)],
+                         ['miss', 'hit', 'miss', 'bypassed'])
+        self.assertEqual(reused['answer'], answer)
+        self.assertEqual(reused['execution']['embedding']['attempts'], 0)
+        self.assertEqual(reused['cache']['original']['execution']['embedding']['attempts'], 1)
+        self.assertEqual(len(query_embeddings), len(requests))
+        self.assertEqual(len(requests), 3)
+
+    def test_malformed_cache_entry_falls_back_and_evaluation_bypasses(self):
+        _, read, write = self.enable_response_cache()
+        read.side_effect = None
+        read.return_value = '{"answer": {"outcome": "answer", "workflow": "summary"}}'
+        requests = self.use_gemini(*(httpx.ByteStream(b''.join(self.frames(self.answer))) for _ in range(2)))
+        current = self.post_events(self.body)[-1]['result']
+        self.assertEqual(current.get('cache'), {'status': 'unavailable'})
+        request = chat_workflow.ChatRequest(**self.body)
+        bypassed = list(chat_workflow.stream_chat(request, RunControl(), bypass_cache=True))[-1]['result']
+        self.assertEqual(bypassed['cache'], {'status': 'bypassed'})
+        self.assertEqual(bypassed['summary'], self.answer)
+        read.assert_called_once()
+        write.assert_not_called()
+        self.assertEqual(len(requests), 2)
+
+    def test_cache_rejects_corrupt_citations_and_execution_metadata(self):
+        entries, _, _ = self.enable_response_cache()
+        requests = self.use_gemini(*(httpx.ByteStream(b''.join(self.frames(self.answer))) for _ in range(4)))
+        self.assertEqual(self.post_events(self.body)[-1]['result']['cache']['status'], 'miss')
+        key, = entries
+        valid = entries[key]
+        for part, field, value in (
+            ('answer', 'sources', []),
+            ('answer', 'sources', [dict(self.source, account_id='A2')]),
+            ('original', 'execution', {'generation_attempts': [42]}),
+        ):
+            with self.subTest(field=field, value=value):
+                damaged = json.loads(valid)
+                damaged[part][field] = value
+                entries[key] = json.dumps(damaged)
+                result = self.post_events(self.body)[-1]['result']
+                self.assertEqual(result['cache']['status'], 'unavailable')
+                self.assertEqual(result['sources'], [self.source])
+        self.assertEqual(len(requests), 4)
+
+    def test_clarification_and_failed_answer_do_not_populate_cache(self):
+        _, read, write = self.enable_response_cache()
+        invalid = dict(self.answer, facts=[dict(text='Bad citation', citations=['D2:p1'])])
+        requests = self.use_gemini(httpx.ByteStream(b''.join(self.frames(invalid))))
+        clarification = self.post_events({'question': self.body['question']})[-1]['result']
+        self.assertEqual(clarification['outcome'], 'clarification')
+        self.assertEqual(clarification.get('cache'), {'status': 'bypassed'})
+        read.assert_not_called()
+        failed = self.post_events(self.body)[-1]['result']
+        self.assertEqual(failed['outcome'], 'failure')
+        self.assertEqual(failed.get('cache'), {'status': 'miss'})
+        write.assert_not_called()
+        self.assertEqual(len(requests), 1)
+
+    @unittest.skipUnless(os.getenv('CONDUIT_TEST_REDIS_PORT'), 'Requires the local Redis service and seeded PostgreSQL.')
+    def test_rag_cache_expires_with_real_redis_and_skips_provider_requests_on_hit(self):
+        port = int(os.environ['CONDUIT_TEST_REDIS_PORT'])
+        self.enterContext(patch.dict(os.environ, CONDUIT_REDIS_PORT=str(port), CONDUIT_CACHE_REVISION=uuid4().hex))
+        self.allow_redis_connections(port)
+        answer = {'claims': [{'text': 'The account recorded a reporting issue.', 'citations': ['D000001-N:p2']}],
+                  'missing_evidence': None}
+        requests = self.use_gemini(*(httpx.ByteStream(b''.join(self.frames(answer))) for _ in range(2)))
+        embeddings = []
+
+        def respond(request):
+            embeddings.append(request)
+            return httpx.Response(200, json={'embeddings': [{'values': [1.0] + [0.0] * 1535}]})
+
+        def embedding_client():
+            client = httpx.Client(transport=httpx.MockTransport(respond))
+            return genai.Client(api_key='test-gemini-key', vertexai=False, http_options=HttpOptions(httpx_client=client))
+
+        self.enterContext(patch.object(retrieval, 'create_embeddings', side_effect=embedding_client))
+        body = {'question': 'What evidence describes the reporting issue?', 'account_id': 'A000001'}
+        keys = []
+        save = Redis.set
+
+        def capture_key(client, key, value, **kwargs):
+            keys.append(key)
+            return save(client, key, value, **kwargs)
+
+        with Redis(host='127.0.0.1', port=port, socket_timeout=1) as redis, patch.object(Redis, 'set', capture_key):
+            fresh = self.post_events(body)[-1]['result']
+            self.assertEqual(fresh['outcome'], 'answer', fresh.get('reason'))
+            reused = self.post_events(body)[-1]['result']
+            self.assertEqual([fresh['cache']['status'], reused['cache']['status']], ['miss', 'hit'])
+            self.assertEqual(reused['answer'], answer)
+            self.assertEqual(reused['sources'], fresh['sources'])
+            self.assertEqual(reused['execution']['generation_attempts'], [])
+            self.assertEqual(reused['execution']['embedding']['attempts'], 0)
+            self.assertEqual(reused['cache']['original']['execution']['embedding']['attempts'], 1)
+            self.assertEqual((len(requests), len(embeddings)), (1, 1))
+            key, = keys
+            self.assertTrue(590 <= redis.ttl(key) <= 600)
+            self.assertTrue(redis.pexpire(key, 1))
+            sleep(0.02)
+            expired = self.post_events(body)[-1]['result']
+            self.assertEqual(expired['cache']['status'], 'miss')
+            self.assertEqual((len(requests), len(embeddings)), (2, 2))
+            self.assertEqual(keys, [key, key])
 
     def test_summary_delta_arrives_during_generation_with_one_usage_record(self):
         first, last = self.frames(self.answer)

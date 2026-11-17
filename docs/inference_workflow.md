@@ -134,13 +134,40 @@ passages cited in the validated answer.
 
 The execution panel shows browser wait from submission through the parsed terminal event.
 Workflow duration comes from the local run record and excludes response delivery. Use `request_id`
-to find the record. Response caching is currently inactive. When a cache hit supplies
-`cache.original` with an original request ID and execution summary, the panel displays that run
-under its own heading alongside the current request.
+to find the record. On a cache hit, the panel displays the original request ID and metrics from
+`cache.original` alongside the current request's counts. Context resolution still runs. A RAG hit
+also checks the serving index in PostgreSQL. The hit makes zero generation and query-embedding calls.
 
 Disconnect signals the graph to stop before its next step. A blocking read can take until its
 transport timeout to unwind. Conduit releases the shared inference slot when the worker has
 closed its resources.
+
+### Optional Local Response Cache
+
+To enable caching for `/chat`, install the pinned backend requirements in the existing virtual
+environment. Set `CONDUIT_REDIS_PORT=6380` and `CONDUIT_CACHE_REVISION` to a label for the
+verified local data and Gemini deployment in `backend/.env`. Start Redis and then start or restart
+FastAPI with those settings.
+
+```bash
+docker compose --env-file backend/.env -f backend/compose.yaml --profile cache up -d redis
+```
+
+The cache lives in memory on loopback. A validated answer expires 10 minutes after insertion.
+Empty SQL answers and cited answers with an evidence gap are eligible. Truncated SQL, clarification,
+insufficient evidence, rejection, and failure run without storing an answer.
+
+Conduit checks for a match after resolving the turn. The key includes the exact question, effective
+account, document, date and follow-up inputs, and the deployment's data, model and backend code
+identities. RAG also requires a compatible published index with the expected passage count.
+Disable caching during data, index, or model maintenance. Verify the new deployment, use a new
+revision label, and restart FastAPI before re-enabling it. An upstream model update that the
+operator cannot observe may leave an old answer reusable until its expiration.
+
+Unset `CONDUIT_REDIS_PORT` for uncached HTTP evaluation. Python evaluations calling the streaming
+entry directly can pass `bypass_cache=True`. The panel shows a bypass when a dependency cannot
+be established. If Redis is unavailable or an entry is malformed, the chat runs the workflow once
+and reports that the cache was unavailable.
 
 ### Account and Source Lookups
 
