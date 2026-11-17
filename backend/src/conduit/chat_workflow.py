@@ -3,18 +3,20 @@
 from collections.abc import Iterator
 from contextlib import closing
 from datetime import date
+import os
 import re
 from typing import Annotated, Literal, TypedDict
 
 from langchain_core.messages import AIMessageChunk
 from langgraph.graph import END, START, StateGraph
-from langgraph.runtime import RunControl
+from langgraph.runtime import RunControl, Runtime
 from langsmith import tracing_context
 import psycopg
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, ValidationError, field_validator
 
 from .model import chat_model_streaming, get_tracing_mode
 from .rag_workflow import run_rag
+from .response_cache import run_with_cache
 from .seed.generate import REFERENCE_DATE
 from .source_lookup import document_header
 from .sql_workflow import run_sql
@@ -81,6 +83,7 @@ class ChatState(TypedDict, total=False):
     row_scope: ResultScope | None
     background: str | None
     include_execution: bool
+    bypass_cache: bool
     result: dict
 
 
@@ -196,7 +199,7 @@ def _result_scope(result: dict) -> ResultScope | None:
     return ResultScope(kind=kind, ids=distinct[:20], complete=not result['truncated'] and len(distinct) <= 20)
 
 
-def _dispatch(state: ChatState) -> ChatState:
+def _dispatch(state: ChatState, runtime: Runtime) -> ChatState:
     # map the resolved route to the corresponding workflow runner
     route, context, scope = state['route'], state['context'], state.get('row_scope')
     runner = {'sql': run_sql, 'summary': run_summary, 'rag': run_rag}[route]
@@ -207,10 +210,16 @@ def _dispatch(state: ChatState) -> ChatState:
         inputs['context'] = {'result_scope': scope.model_dump()} if scope else {}
         if state['background']:
             inputs['context']['previous_question'] = state['background']
+    question = state['request'].question
     if state.get('include_execution'):
-        inputs['include_execution'] = True
-    result = runner(state['request'].question, **inputs)
-    context = context.model_copy(update={'previous_question': state['request'].question})
+        resolved = context.model_dump(include={'account_id', 'document_id', 'reference_date'})
+        result = run_with_cache(
+            route, question, resolved, inputs, lambda: runner(question, include_execution=True, **inputs),
+            bypass=state.get('bypass_cache', False), control=runtime.control,
+        )
+    else:
+        result = runner(question, **inputs)
+    context = context.model_copy(update={'previous_question': question})
     if route == 'sql' and result['outcome'] == 'answer':
         context.result_scope = _result_scope(result)
         if scope:
@@ -253,11 +262,11 @@ def run_chat(question: str, **fields) -> dict:
     return _chat_result(state)
 
 
-def stream_chat(request: ChatRequest, control: RunControl) -> Iterator[dict]:
+def stream_chat(request: ChatRequest, control: RunControl, *, bypass_cache: bool = False) -> Iterator[dict]:
     result = None
     with chat_model_streaming(control), tracing_context(enabled=get_tracing_mode() == 'requested'):
         parts = build_chat_graph().stream(
-            {'request': request, 'include_execution': True},
+            {'request': request, 'include_execution': True, 'bypass_cache': bypass_cache},
             version='v2', stream_mode=['updates', 'messages'], subgraphs=True, control=control,
         )
         with closing(parts):
@@ -276,4 +285,6 @@ def stream_chat(request: ChatRequest, control: RunControl) -> Iterator[dict]:
     if result is None:
         raise RuntimeError('Chat graph finished without a result.')
     result.setdefault('execution', {'request_seconds': None, 'generation_attempts': []})
+    if bypass_cache or os.getenv('CONDUIT_REDIS_PORT', '').strip():
+        result.setdefault('cache', {'status': 'bypassed'})
     yield dict(type='error' if result['outcome'] == 'failure' else 'final', result=result)

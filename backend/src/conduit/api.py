@@ -30,6 +30,7 @@ from starlette.types import Receive, Scope, Send
 from . import source_lookup
 from .chat_workflow import ChatRequest, stream_chat
 from .rag_workflow import run_rag
+from .response_cache import ANSWER_FIELDS
 from .run_record import RESULT_JSON
 from .seed.generate import REFERENCE_DATE
 from .sql_workflow import run_sql
@@ -56,11 +57,6 @@ LookupOffset = Annotated[int, Query(ge=0, le=10_000)]
 DEFAULT_REFERENCE_DATE = REFERENCE_DATE.isoformat()
 MAX_JS_SAFE_INTEGER = (1 << 53) - 1
 COMMON_FIELDS = ('workflow', 'outcome', 'reason', 'clarification', 'request_id', 'record_error')
-ANSWER_FIELDS = {
-    'sql': ('sql', 'row_meaning', 'account_id', 'reference_date', 'columns', 'rows', 'truncated'),
-    'summary': ('summary', 'sources', 'account_id', 'document_id', 'reference_date'),
-    'rag': ('answer', 'sources', 'account_id', 'document_id', 'reference_date'),
-}
 OUTCOME_STATUS = {'rejected': 422, 'failure': 500}
 QUOTA_MESSAGES = {
     'generation_rate_limited': 'Generation is temporarily rate limited.',
@@ -191,7 +187,7 @@ def _chat_lines(body: ChatRequest, control: RunControl) -> Iterator[bytes]:
                     return
                 if 'result' in event:
                     result = event['result']
-                    fields = COMMON_FIELDS + ('context', 'execution', 'retry_after')
+                    fields = COMMON_FIELDS + ('context', 'execution', 'retry_after', 'cache')
                     if result['outcome'] == 'answer':
                         fields += ANSWER_FIELDS[result['workflow']] + ('scope_note',)
                     payload = {key: result[key] for key in fields if key in result}
