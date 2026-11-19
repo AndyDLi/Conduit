@@ -11,7 +11,7 @@ from time import sleep
 from tempfile import TemporaryDirectory
 from threading import Event
 import unittest
-from unittest.mock import patch
+from unittest.mock import DEFAULT, patch
 from uuid import uuid4
 
 from anyio.streams.memory import MemoryObjectSendStream
@@ -35,9 +35,21 @@ QUESTION = {'question': 'Show the active contracts.'}
 
 
 class FrontendCorsTests(unittest.TestCase):
+    def test_loopback_is_default_and_can_be_disabled(self):
+        origin = 'http://127.0.0.1:3000'
+        headers = {'Origin': origin, 'Access-Control-Request-Method': 'POST'}
+        for settings, expected in (({}, origin), ({'CONDUIT_FRONTEND_ORIGIN': ''}, None)):
+            with self.subTest(settings=settings):
+                application = FastAPI()
+                with patch.dict(os.environ, settings, clear=True):
+                    api._configure_frontend_cors(application)
+                with TestClient(application) as client:
+                    response = client.options('/chat', headers=headers)
+                self.assertEqual(response.headers.get('Access-Control-Allow-Origin'), expected)
+
     def test_only_the_configured_origin_receives_browser_permission(self):
         application = FastAPI()
-        origin = 'http://127.0.0.1:3000'
+        origin = 'http://127.0.0.1:3001'
         with patch.dict(os.environ, {'CONDUIT_FRONTEND_ORIGIN': origin}):
             api._configure_frontend_cors(application)
         with TestClient(application) as client:
@@ -46,7 +58,7 @@ class FrontendCorsTests(unittest.TestCase):
                 'Access-Control-Request-Headers': 'Content-Type',
             }
             allowed = client.options('/chat', headers=dict(headers, Origin=origin))
-            denied = client.options('/chat', headers=dict(headers, Origin='http://127.0.0.1:3001'))
+            denied = client.options('/chat', headers=dict(headers, Origin='http://127.0.0.1:3000'))
         self.assertEqual(allowed.status_code, 200)
         self.assertEqual(allowed.headers['Access-Control-Allow-Origin'], origin)
         self.assertNotIn('Access-Control-Allow-Credentials', allowed.headers)
@@ -316,9 +328,10 @@ class ChatApiTests(unittest.TestCase):
         document = dict(document_id='D1', account_id='A1', source_date='2026-10-01', title='Support update')
         self.source = dict(document, citation_id='D1:p1', passage_number=1, text='The export issue was fixed.')
         self.enterContext(patch.object(chat_workflow, 'document_header', return_value=('A1', date(2026, 10, 1))))
-        self.enterContext(patch.object(workflow, 'load_document', return_value={
-            'document': document, 'account_id': 'A1', 'passages': [self.source],
-        }))
+        self.load_document = self.enterContext(patch.object(
+            workflow, 'load_document', wraps=workflow.load_document,
+            return_value={'document': document, 'account_id': 'A1', 'passages': [self.source]},
+        ))
 
     def use_gemini(self, *streams, stack=None):
         requests = []
@@ -366,7 +379,6 @@ class ChatApiTests(unittest.TestCase):
         read = self.enterContext(patch.object(Redis, 'get', side_effect=entries.get))
 
         def save(key, value, *, ex):
-            self.assertEqual(ex, 600)
             entries[key] = value
             return True
 
@@ -374,21 +386,28 @@ class ChatApiTests(unittest.TestCase):
         return entries, read, write
 
     def test_summary_repeat_reuses_answer_with_inherited_document(self):
-        entries, _, _ = self.enable_response_cache()
-        requests = self.use_gemini(httpx.ByteStream(b''.join(self.frames(self.answer))))
+        entries, _, write = self.enable_response_cache()
+        self.load_document.return_value = DEFAULT
+        cursor = self.enterContext(patch.object(workflow, 'connect')).return_value.execute.return_value
+        cursor.fetchone.return_value = ('A1', 'Support update', date(2026, 10, 1))
+        cursor.fetchall.return_value = [(1, self.source['text'])]
+        reply = b''.join(self.frames(self.answer))
+        requests = self.use_gemini(httpx.ByteStream(reply), httpx.ByteStream(reply))
         fresh = self.post_events(self.body)[-1]['result']
         events = self.post_events({'question': self.body['question'], 'context': fresh['context']})
         reused = events[-1]['result']
         self.assertEqual(fresh.get('cache'), {'status': 'miss'})
-        self.assertEqual([event['type'] for event in events], ['progress', 'final'])
         self.assertEqual(reused['cache'], {'status': 'hit', 'original': {
             'request_id': fresh['request_id'], 'execution': fresh['execution'],
         }})
+        self.assertEqual([event['type'] for event in events], ['progress', 'final'])
         self.assertEqual(reused['execution']['generation_attempts'], [])
         for field in ('sources', 'summary', 'context'):
             self.assertEqual(reused[field], fresh[field])
         self.assertNotIn('request_id', reused)
         self.assertEqual(len(requests), 1)
+        write.assert_called_once()
+        self.assertEqual(write.call_args.kwargs['ex'], 600)
         stored, = entries.values()
         self.assertNotIn('run_record_path', stored)
         self.assertNotIn('"prompt"', stored)
@@ -403,7 +422,7 @@ class ChatApiTests(unittest.TestCase):
     def test_cache_outage_still_runs_summary_once(self):
         endpoint = self.enterContext(socket.socket())
         endpoint.bind(('127.0.0.1', 0))
-        port = int(os.getenv('CONDUIT_TEST_STOPPED_REDIS_PORT', endpoint.getsockname()[1]))
+        port = endpoint.getsockname()[1]
         self.allow_redis_connections(port)
         self.enterContext(patch.dict(os.environ, CONDUIT_REDIS_PORT=str(port), CONDUIT_CACHE_REVISION='outage',
                                      PGHOST='127.0.0.1', PGPORT='5433', PGDATABASE='conduit'))
@@ -423,6 +442,19 @@ class ChatApiTests(unittest.TestCase):
         result = self.post_events(self.body)[-1]['result']
         self.assertEqual(result['summary'], self.answer)
         self.assertEqual(result.get('cache'), {'status': 'unavailable'})
+        self.assertEqual(len(requests), 1)
+
+    def test_invalid_redis_port_skips_cache_dependencies_and_runs_once(self):
+        self.enable_response_cache()
+        requests = self.use_gemini(httpx.ByteStream(b''.join(self.frames(self.answer))))
+        with (
+            patch.dict(os.environ, CONDUIT_REDIS_PORT='invalid'),
+            patch.object(response_cache, '_deployment_files', wraps=response_cache._deployment_files) as dependencies,
+        ):
+            result = self.post_events(self.body)[-1]['result']
+        self.assertEqual(result['cache'], {'status': 'unavailable'})
+        self.assertEqual(result['summary'], self.answer)
+        dependencies.assert_not_called()
         self.assertEqual(len(requests), 1)
 
     def test_changed_dependency_or_selection_misses_and_missing_revision_bypasses(self):

@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "next dev --hostname 127.0.0.1",
     "build": "next build",
-    "test": "node --test test/chat-stream.test.ts"
+    "test": "node --test test/*.test.ts"
   },
   "dependencies": {
     "next": "16.4.6",

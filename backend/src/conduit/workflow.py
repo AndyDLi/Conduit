@@ -100,7 +100,10 @@ def load_document(state: dict) -> dict:
         'title': title,
         'source_date': source_date.isoformat()
     }
-    passages = [dict(document, citation_id=f'{document_id}:p{number}', text=text) for number, text in rows]
+    passages = [
+        dict(document, citation_id=f'{document_id}:p{number}', passage_number=number, text=text)
+        for number, text in rows
+    ]
     return {'account_id': account_id, 'document': document, 'passages': passages}
 
 

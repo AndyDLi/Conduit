@@ -79,6 +79,30 @@ class ChatWorkflowTests(unittest.TestCase):
         self.assertEqual(reset['context']['reference_date'], '2026-10-20')
         self.runners['sql'].assert_not_called()
 
+    def test_explicit_account_switch_clears_scope_before_document_lookup_finishes(self):
+        prior = dict(account_id='A000001', document_id='D000001-N', reference_date='2026-10-20',
+                     previous_question='List contracts', result_scope={
+                         'kind': 'contracts', 'ids': ['C000001-1'], 'complete': True,
+                     })
+        for header, reason in (
+            (None, 'document_not_available'),
+            (('A000001', date(2026, 10, 15)), 'account_document_conflict'),
+        ):
+            with self.subTest(reason=reason):
+                self.header.side_effect = None
+                self.header.return_value = header
+                switched = chat_workflow.run_chat(
+                    'Summarize the selected document', account_id='A000002', document_id='D000001-N', context=prior,
+                )
+                self.assertEqual(switched['reason'], reason)
+                follow_up = chat_workflow.run_chat('Which shown contracts renew?', context=switched['context'])
+                self.assertEqual((follow_up['outcome'], follow_up.get('reason')), ('clarification', 'select_result_scope'))
+                self.assertEqual(switched['context']['account_id'], 'A000002')
+                for key in ('document_id', 'previous_question', 'result_scope'):
+                    self.assertIsNone(switched['context'][key])
+                for runner in self.runners.values():
+                    runner.assert_not_called()
+
     def test_mixed_intent_and_conflicting_textual_ids_need_clarification(self):
         for question, reason in (
             ('Count open tickets and explain the concerns in the account documents', 'narrow_request'),

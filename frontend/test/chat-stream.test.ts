@@ -50,8 +50,8 @@ test('rejects interrupted and malformed streams', async () => {
   for (const text of [
     '{"type":"delta","text":"partial"}\n',
     '{"type":"final","result":{}}\n',
-    '{"type":"final","result":{"outcome":"answer","reason":42}}\n',
-    '{"type":"final","result":{"outcome":"answer","context":17}}\n',
+    '{"type":"final","result":{"outcome":"clarification","reason":42}}\n',
+    '{"type":"final","result":{"outcome":"clarification","context":17}}\n',
     '{"type":"final","result":{"outcome":"answer"}',
     'invalid JSON\n',
   ]) {

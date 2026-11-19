@@ -20,17 +20,12 @@ from .db.connection import configure_source_read, connect
 from .embeddings import INPUT_FORMAT, MODEL_TAG
 from .model import GEMINI_MODEL
 from .rag_workflow import RagResponse
-from .run_record import RESULT_JSON
+from .run_record import ANSWER_FIELDS, RESULT_JSON
 from .seed.artifacts import VERSIONS as DATASET_VERSIONS
 from .summary import Summary
 
 ROOT = Path(__file__).resolve().parents[3]
 TTL_SECONDS = 600
-ANSWER_FIELDS = {
-    'sql': ('sql', 'row_meaning', 'account_id', 'reference_date', 'columns', 'rows', 'truncated'),
-    'summary': ('summary', 'sources', 'account_id', 'document_id', 'reference_date'),
-    'rag': ('answer', 'sources', 'account_id', 'document_id', 'reference_date'),
-}
 logger = logging.getLogger(__name__)
 
 
@@ -161,9 +156,6 @@ def run_with_cache(
     if bypass or not port_setting:
         result = run()
         return dict(result, cache=dict(status='bypassed')) if bypass else result
-    key = _key(route, question, scope, inputs)
-    if key is None:
-        return dict(run(), cache=dict(status='bypassed'))
     try:
         port = int(port_setting)
         if not 1 <= port <= 65535:
@@ -171,6 +163,9 @@ def run_with_cache(
     except ValueError:
         logger.warning('Response cache port is invalid.')
         return dict(run(), cache=dict(status='unavailable'))
+    key = _key(route, question, scope, inputs)
+    if key is None:
+        return dict(run(), cache=dict(status='bypassed'))
 
     with Redis(host='127.0.0.1', port=port, socket_connect_timeout=0.25, socket_timeout=0.25,
                retry=Retry(NoBackoff(), 0)) as redis:

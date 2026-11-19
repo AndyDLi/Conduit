@@ -39,13 +39,16 @@ def _canonical_date(value: str) -> str:
     return value
 
 
+ReferenceDate = Annotated[str, AfterValidator(_canonical_date)]
+
+
 class Selection(BaseModel):
     """Track the active session state, including account, document, and reference date."""
     model_config = ConfigDict(strict=True, extra='forbid')
 
     account_id: SelectionId | None = None
     document_id: SelectionId | None = None
-    reference_date: Annotated[str, AfterValidator(_canonical_date)] | None = None
+    reference_date: ReferenceDate | None = None
 
 
 class ResultScope(BaseModel):
@@ -126,6 +129,9 @@ def _resolve(state: ChatState) -> ChatState:
     # retrieve the document header
     account = request.account_id or prior.account_id
     document = request.document_id or (prior.document_id if account == prior.account_id else None)
+    if account != prior.account_id:
+        context.account_id = account
+        context.document_id = context.result_scope = context.previous_question = None
     if document:
         try:
             header = document_header(document)
@@ -138,7 +144,7 @@ def _resolve(state: ChatState) -> ChatState:
         if expected_account and expected_account != header[0]:
             return _stop(context, 'account_document_conflict', 'Which account or document should I use?')
         account = header[0]    
-    if account != prior.account_id:
+    if account != context.account_id:
         context.result_scope = context.previous_question = None
     context.account_id, context.document_id = account, document
     if account and set(re.findall(r'\ba\d{6}\b', question)) - {account.lower()}:
@@ -248,6 +254,9 @@ def build_chat_graph():
     return graph.compile(name='chat')
 
 
+CHAT_GRAPH = build_chat_graph()
+
+
 def _chat_result(state: ChatState) -> dict:
     return dict(state['result'], context=state['context'].model_dump())
 
@@ -258,14 +267,14 @@ def run_chat(question: str, **fields) -> dict:
     except ValidationError:
         return dict(workflow=None, outcome='rejected', reason='invalid_input')
     with tracing_context(enabled=get_tracing_mode() == 'requested'):
-        state = build_chat_graph().invoke({'request': request})
+        state = CHAT_GRAPH.invoke({'request': request})
     return _chat_result(state)
 
 
 def stream_chat(request: ChatRequest, control: RunControl, *, bypass_cache: bool = False) -> Iterator[dict]:
     result = None
     with chat_model_streaming(control), tracing_context(enabled=get_tracing_mode() == 'requested'):
-        parts = build_chat_graph().stream(
+        parts = CHAT_GRAPH.stream(
             {'request': request, 'include_execution': True, 'bypass_cache': bypass_cache},
             version='v2', stream_mode=['updates', 'messages'], subgraphs=True, control=control,
         )
