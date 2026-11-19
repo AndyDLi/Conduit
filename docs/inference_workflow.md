@@ -83,7 +83,6 @@ repository root, load the private backend settings and start FastAPI in one term
 set -a
 source backend/.env
 set +a
-export CONDUIT_FRONTEND_ORIGIN=http://127.0.0.1:3000
 PYTHONPATH=backend/src .venv/bin/python -m uvicorn conduit.api:app --host 127.0.0.1 --port 8000
 ```
 
@@ -91,13 +90,13 @@ In another terminal, use Node.js 22.18 or newer and npm from the checkout enviro
 
 ```bash
 cd frontend
-cp .env.example .env.local
 npm ci
 npm run dev
 ```
 
-Open [Conduit](http://127.0.0.1:3000). The frontend reads `NEXT_PUBLIC_CONDUIT_API_URL` from
-`.env.local`. If you change ports, update the backend origin and frontend API URL to match.
+Open [Conduit](http://127.0.0.1:3000). The browser connects to FastAPI at `http://127.0.0.1:8000`.
+If you change the API port, set `NEXT_PUBLIC_CONDUIT_API_URL` in `frontend/.env.local`.
+If you change the frontend port, set `CONDUIT_FRONTEND_ORIGIN` in `backend/.env` to its exact origin.
 The browser keeps the transcript and bounded follow-up context in memory. **New chat** clears
 both and restores the snapshot date.
 

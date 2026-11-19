@@ -10,6 +10,11 @@ from uuid import uuid4
 from pydantic import TypeAdapter
 
 RESULT_JSON = TypeAdapter(dict)
+ANSWER_FIELDS = {
+    'sql': ('sql', 'row_meaning', 'account_id', 'reference_date', 'columns', 'rows', 'truncated'),
+    'summary': ('summary', 'sources', 'account_id', 'document_id', 'reference_date'),
+    'rag': ('answer', 'sources', 'account_id', 'document_id', 'reference_date'),
+}
 
 SETTINGS_FIELDS = (
     'provider', 'model', 'max_tokens',

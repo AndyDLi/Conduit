@@ -24,20 +24,19 @@ from pglast.parser import ParseError
 from pglast.stream import RawStream
 from pglast.visitors import Visitor
 import psycopg
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.types import Receive, Scope, Send
 
 from . import source_lookup
-from .chat_workflow import ChatRequest, stream_chat
+from .chat_workflow import ChatRequest, ReferenceDate, stream_chat
 from .rag_workflow import run_rag
-from .response_cache import ANSWER_FIELDS
-from .run_record import RESULT_JSON
+from .run_record import ANSWER_FIELDS, RESULT_JSON
 from .seed.generate import REFERENCE_DATE
 from .sql_workflow import run_sql
 from .workflow import run_summary
 
 def _configure_frontend_cors(application: FastAPI) -> None:
-    origin = os.environ.get('CONDUIT_FRONTEND_ORIGIN')
+    origin = os.environ.get('CONDUIT_FRONTEND_ORIGIN', 'http://127.0.0.1:3000')
     if origin == '*':
         raise ValueError('CONDUIT_FRONTEND_ORIGIN must be an exact origin.')
     if origin:
@@ -66,13 +65,6 @@ QUOTA_MESSAGES = {
 }
 
 
-def _validate_reference_date(value: str) -> str:
-    if date.fromisoformat(value).isoformat() != value:
-        raise ValueError('Reference date must use YYYY-MM-DD.')
-    return value
-
-
-ReferenceDate = Annotated[str, AfterValidator(_validate_reference_date)]
 LookupDate = Annotated[ReferenceDate, Query(min_length=10, max_length=10)]
 
 
